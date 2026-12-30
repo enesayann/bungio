@@ -1,6 +1,8 @@
 package com.villagov.reservation;
 
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
+import com.villagov.reservation.ReservationDtos.MoveOptionsResponse;
+import com.villagov.reservation.ReservationDtos.MoveReservationRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import com.villagov.reservation.ReservationDtos.UpdateReservationNotesRequest;
@@ -71,5 +73,18 @@ public class ReservationController {
     @PostMapping("/{id}/release-hold")
     public ReservationResponse releaseHold(@PathVariable UUID id) {
         return reservationService.releaseHold(id);
+    }
+
+    @GetMapping("/{id}/move-options")
+    public MoveOptionsResponse moveOptions(@PathVariable UUID id) {
+        return reservationService.getMoveOptions(id);
+    }
+
+    @PostMapping("/{id}/move")
+    public ReservationResponse move(
+            @PathVariable UUID id,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody MoveReservationRequest request) {
+        return reservationService.move(id, idempotencyKey, request.targetPropertyId());
     }
 }

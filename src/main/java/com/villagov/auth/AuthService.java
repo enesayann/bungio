@@ -11,6 +11,7 @@ import com.villagov.auth.AuthDtos.TenantProfile;
 import com.villagov.auth.AuthDtos.UpdateTenantRequest;
 import com.villagov.auth.AuthDtos.UserProfile;
 import com.villagov.auth.JwtService.IssuedToken;
+import com.villagov.business.BusinessService;
 import com.villagov.common.ApiException;
 import java.sql.Timestamp;
 import java.text.Normalizer;
@@ -45,6 +46,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final TokenStateService tokenStateService;
+    private final BusinessService businessService;
     private final Clock clock;
 
     public AuthService(
@@ -52,11 +54,13 @@ public class AuthService {
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             TokenStateService tokenStateService,
+            BusinessService businessService,
             Clock clock) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.tokenStateService = tokenStateService;
+        this.businessService = businessService;
         this.clock = clock;
     }
 
@@ -72,18 +76,25 @@ public class AuthService {
         UUID tenantId = UUID.randomUUID();
         String slug = uniqueTenantSlug(req.businessName(), tenantId);
 
+        String businessName = req.businessName().trim();
+        String wa = trimOrNull(req.whatsappPhone());
+        String iban = trimOrNull(req.ibanInfo());
+        String holder = trimOrNull(req.accountHolder());
+
         jdbc.sql("""
                 INSERT INTO tenants (id, name, slug, whatsapp_phone, iban_info, account_holder, created_at)
                 VALUES (:id, :name, :slug, :wa, :iban, :holder, :now)
                 """)
                 .param("id", tenantId)
-                .param("name", req.businessName().trim())
+                .param("name", businessName)
                 .param("slug", slug)
-                .param("wa", trimOrNull(req.whatsappPhone()))
-                .param("iban", trimOrNull(req.ibanInfo()))
-                .param("holder", trimOrNull(req.accountHolder()))
+                .param("wa", wa)
+                .param("iban", iban)
+                .param("holder", holder)
                 .param("now", Timestamp.from(now))
                 .update();
+
+        businessService.createDefaultForTenant(tenantId, businessName, wa, iban, holder, now);
 
         UUID userId = UUID.randomUUID();
         String fullName = req.fullName().trim();
@@ -181,6 +192,7 @@ public class AuthService {
                 .param("holder", holder)
                 .param("id", tenantId)
                 .update();
+        businessService.syncSingleBusinessFromTenantUpdate(tenantId, name, wa, iban, holder);
         return getTenantById(tenantId);
     }
 

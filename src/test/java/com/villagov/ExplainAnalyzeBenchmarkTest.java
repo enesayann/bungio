@@ -14,13 +14,20 @@ class ExplainAnalyzeBenchmarkTest extends AbstractIntegrationTest {
 
     @Test
     void verifyPartialAndGistIndexPlansOnPostgreSQL() {
+        UUID defaultBusinessId = jdbc.sql("""
+                SELECT id FROM businesses WHERE tenant_id = :tid ORDER BY created_at ASC LIMIT 1
+                """)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
+                .query(UUID.class)
+                .single();
         UUID targetPropId = UUID.randomUUID();
         jdbc.sql("""
-                INSERT INTO properties (id, tenant_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
-                VALUES (:id, :tid, :code, :slug, 'Benchmark Target Villa', 'Sapanca', 4, 8000.00, 0.30, TRUE)
+                INSERT INTO properties (id, tenant_id, business_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
+                VALUES (:id, :tid, :bid, :code, :slug, 'Benchmark Target Villa', 'Sapanca', 4, 8000.00, 0.30, TRUE)
                 """)
                 .param("id", targetPropId)
                 .param("tid", DEFAULT_TEST_TENANT_ID)
+                .param("bid", defaultBusinessId)
                 .param("code", "BMK-" + targetPropId.toString().substring(0, 6))
                 .param("slug", "bmk-" + targetPropId.toString().substring(0, 12))
                 .update();
@@ -55,8 +62,8 @@ class ExplainAnalyzeBenchmarkTest extends AbstractIntegrationTest {
         // Seed 50 properties * 200 non-overlapping reservations = 10,000 rows so Postgres chooses GiST index over Seq Scan
         jdbc.sql("""
                 WITH props AS (
-                    INSERT INTO properties (id, tenant_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
-                    SELECT gen_random_uuid(), :tid,
+                    INSERT INTO properties (id, tenant_id, business_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
+                    SELECT gen_random_uuid(), :tid, :bid,
                            'BVP-' || g || '-' || substr(md5(random()::text), 1, 5),
                            'bvp-' || g || '-' || substr(md5(gen_random_uuid()::text), 1, 10),
                            'Sapanca Villa ' || g, 'Sapanca', 4, 8000.00, 0.30, TRUE
@@ -76,6 +83,7 @@ class ExplainAnalyzeBenchmarkTest extends AbstractIntegrationTest {
                   CROSS JOIN generate_series(0, 199) AS n
                 """)
                 .param("tid", DEFAULT_TEST_TENANT_ID)
+                .param("bid", defaultBusinessId)
                 .update();
 
         jdbc.sql("""

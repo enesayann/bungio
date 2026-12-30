@@ -2,8 +2,11 @@ package com.villagov.property;
 
 import com.villagov.auth.AuthService;
 import com.villagov.auth.TenantContext;
+import com.villagov.business.BusinessService;
 import com.villagov.common.ApiException;
 import com.villagov.property.PropertyDtos.AvailabilityResponse;
+import com.villagov.property.PropertyDtos.AvailablePropertiesResponse;
+import com.villagov.property.PropertyDtos.AvailablePropertyOption;
 import com.villagov.property.PropertyDtos.BookedRange;
 import com.villagov.property.PropertyDtos.CreatePropertyRequest;
 import com.villagov.property.PropertyDtos.PropertyResponse;
@@ -16,7 +19,9 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -28,12 +33,17 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class PropertyService {
 
     private final PropertyRepository repository;
+    private final BusinessService businessService;
     private final AvailabilityCacheService cache;
     private final Clock clock;
 
     public PropertyService(
-            PropertyRepository repository, AvailabilityCacheService cache, Clock clock) {
+            PropertyRepository repository,
+            BusinessService businessService,
+            AvailabilityCacheService cache,
+            Clock clock) {
         this.repository = repository;
+        this.businessService = businessService;
         this.cache = cache;
         this.clock = clock;
     }
@@ -41,6 +51,7 @@ public class PropertyService {
     @Transactional
     public PropertyResponse create(CreatePropertyRequest req) {
         UUID tenantId = TenantContext.requireTenantId();
+        UUID businessId = businessService.resolveBusinessIdForNewProperty(tenantId, req.businessId());
         UUID id = UUID.randomUUID();
         BigDecimal ratio = req.depositRatio() != null
                 ? req.depositRatio().setScale(2, RoundingMode.HALF_UP)
@@ -50,6 +61,7 @@ public class PropertyService {
         return repository.insert(
                 id,
                 tenantId,
+                businessId,
                 req.code().trim().toUpperCase(),
                 slug,
                 req.name().trim(),
@@ -63,7 +75,42 @@ public class PropertyService {
     }
 
     public List<PropertyResponse> list(boolean activeOnly) {
-        return repository.findAll(TenantContext.requireTenantId(), activeOnly);
+        return list(activeOnly, null);
+    }
+
+    public List<PropertyResponse> list(boolean activeOnly, UUID businessId) {
+        UUID tenantId = TenantContext.requireTenantId();
+        if (businessId != null) {
+            businessService.requireBelongsToTenant(tenantId, businessId);
+        }
+        return repository.findAll(tenantId, activeOnly, businessId);
+    }
+
+    public AvailablePropertiesResponse findAvailable(LocalDate checkIn, LocalDate checkOut, UUID businessId) {
+        UUID tenantId = TenantContext.requireTenantId();
+        long nights = ChronoUnit.DAYS.between(checkIn, checkOut);
+        if (nights < 1 || nights > 60) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "INVALID_STAY_PERIOD",
+                    "Stay must be between 1 and 60 nights (checkOut > checkIn).");
+        }
+        if (businessId != null) {
+            businessService.requireBelongsToTenant(tenantId, businessId);
+        }
+        List<AvailablePropertyOption> options =
+                repository.findAvailable(tenantId, checkIn, checkOut, nights, businessId);
+        return new AvailablePropertiesResponse(checkIn, checkOut, nights, options);
+    }
+
+    public List<AvailablePropertyOption> findAvailableRaw(
+            UUID tenantId, LocalDate checkIn, LocalDate checkOut, UUID businessId) {
+        long nights = Math.max(1L, ChronoUnit.DAYS.between(checkIn, checkOut));
+        return repository.findAvailable(tenantId, checkIn, checkOut, nights, businessId);
+    }
+
+    public Map<UUID, Set<UUID>> findOwnerUserIdsByPropertyIds(List<UUID> propertyIds) {
+        return repository.findOwnerUserIdsByPropertyIds(propertyIds);
     }
 
     public PropertyResponse getOrThrow(UUID propertyId) {
@@ -82,6 +129,11 @@ public class PropertyService {
     public PropertyResponse update(UUID propertyId, UpdatePropertyRequest req) {
         UUID tenantId = TenantContext.requireTenantId();
         PropertyResponse existing = getOrThrow(propertyId);
+        UUID businessId = existing.businessId();
+        if (req.businessId() != null) {
+            businessService.requireBelongsToTenant(tenantId, req.businessId());
+            businessId = req.businessId();
+        }
         String name = req.name() != null && !req.name().isBlank() ? req.name().trim() : existing.name();
         String district = req.district() != null && !req.district().isBlank()
                 ? req.district().trim()
@@ -98,7 +150,7 @@ public class PropertyService {
         String coverUrl = req.coverImageUrl() != null ? trimOrNull(req.coverImageUrl()) : existing.coverImageUrl();
 
         PropertyResponse updated = repository.update(
-                tenantId, propertyId, name, district, maxGuests, rate, ratio, active, description, coverUrl);
+                tenantId, propertyId, businessId, name, district, maxGuests, rate, ratio, active, description, coverUrl);
         if (active != existing.active()) {
             evictAfterCommit(propertyId);
         }

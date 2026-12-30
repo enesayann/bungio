@@ -1,8 +1,8 @@
 package com.villagov.publicapi;
 
-import com.villagov.auth.AuthDtos.TenantProfile;
-import com.villagov.auth.AuthService;
 import com.villagov.auth.TenantContext;
+import com.villagov.business.BusinessDtos.BusinessResponse;
+import com.villagov.business.BusinessService;
 import com.villagov.common.ApiException;
 import com.villagov.property.PropertyDtos.AvailabilityResponse;
 import com.villagov.property.PropertyDtos.PropertyResponse;
@@ -93,7 +93,7 @@ public class PublicBookingController {
     private final PropertyRepository propertyRepository;
     private final ReservationService reservationService;
     private final ReservationRepository reservationRepository;
-    private final AuthService authService;
+    private final BusinessService businessService;
     private final Clock clock;
     private final ZoneId businessZoneId;
     private final long maxAdvanceDays;
@@ -106,7 +106,7 @@ public class PublicBookingController {
             PropertyRepository propertyRepository,
             ReservationService reservationService,
             ReservationRepository reservationRepository,
-            AuthService authService,
+            BusinessService businessService,
             Clock clock,
             ZoneId businessZoneId,
             @Value("${villagov.public-booking.max-advance-days:365}") long maxAdvanceDays,
@@ -119,7 +119,7 @@ public class PublicBookingController {
         this.propertyRepository = propertyRepository;
         this.reservationService = reservationService;
         this.reservationRepository = reservationRepository;
-        this.authService = authService;
+        this.businessService = businessService;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
         this.maxAdvanceDays = maxAdvanceDays;
@@ -135,7 +135,7 @@ public class PublicBookingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         PropertyWithTenant pwt = propertyService.getActiveBySlugOrThrow(slug);
         PropertyResponse p = pwt.property();
-        TenantProfile tenant = authService.getTenantById(pwt.tenantId());
+        BusinessResponse business = businessService.getById(pwt.tenantId(), p.businessId());
 
         LocalDate today = LocalDate.ofInstant(clock.instant(), businessZoneId);
         LocalDate start = (from != null) ? from : today;
@@ -155,8 +155,8 @@ public class PublicBookingController {
                 p.depositRatio(),
                 p.description(),
                 p.coverImageUrl(),
-                tenant.name(),
-                tenant.whatsappPhone(),
+                business.name(),
+                business.whatsappPhone(),
                 formatCancellationPolicy(p.depositRatio()),
                 start,
                 end,
@@ -203,8 +203,8 @@ public class PublicBookingController {
         HoldOutcome outcome = TenantContext.withTenant(
                 pwt.tenantId(), () -> reservationService.createHold(idempotencyKey, internalReq, phoneLimit));
 
-        TenantProfile tenant = authService.getTenantById(pwt.tenantId());
-        PublicReservationView view = toPublicView(outcome.body(), pwt.property(), tenant);
+        BusinessResponse business = businessService.getById(pwt.tenantId(), pwt.property().businessId());
+        PublicReservationView view = toPublicView(outcome.body(), pwt.property(), business);
         return ResponseEntity.status(outcome.httpStatus()).body(view);
     }
 
@@ -218,8 +218,8 @@ public class PublicBookingController {
         PropertyResponse prop = propertyRepository.findById(rwt.tenantId(), rwt.reservation().propertyId())
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found."));
-        TenantProfile tenant = authService.getTenantById(rwt.tenantId());
-        return toPublicView(rwt.reservation(), prop, tenant);
+        BusinessResponse business = businessService.getById(rwt.tenantId(), prop.businessId());
+        return toPublicView(rwt.reservation(), prop, business);
     }
 
     public static String formatCancellationPolicy(BigDecimal ratio) {
@@ -246,7 +246,7 @@ public class PublicBookingController {
     }
 
     private PublicReservationView toPublicView(
-            ReservationResponse res, PropertyResponse prop, TenantProfile tenant) {
+            ReservationResponse res, PropertyResponse prop, BusinessResponse business) {
         return new PublicReservationView(
                 res.publicToken(),
                 res.status().name(),
@@ -260,10 +260,10 @@ public class PublicBookingController {
                 res.paidAmountTry(),
                 res.remainingAmountTry(),
                 res.holdExpiresAt(),
-                tenant.name(),
-                tenant.whatsappPhone(),
-                tenant.ibanInfo(),
-                tenant.accountHolder(),
+                business.name(),
+                business.whatsappPhone(),
+                business.ibanInfo(),
+                business.accountHolder(),
                 formatCancellationPolicy(res.cancelDepositRatio()));
     }
 }

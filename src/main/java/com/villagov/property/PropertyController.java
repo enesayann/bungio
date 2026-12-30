@@ -1,6 +1,7 @@
 package com.villagov.property;
 
 import com.villagov.property.PropertyDtos.AvailabilityResponse;
+import com.villagov.property.PropertyDtos.AvailablePropertiesResponse;
 import com.villagov.property.PropertyDtos.CreatePropertyRequest;
 import com.villagov.property.PropertyDtos.PropertyResponse;
 import com.villagov.property.PropertyDtos.UpdatePropertyRequest;
@@ -31,8 +32,18 @@ public class PropertyController {
     }
 
     @GetMapping
-    public List<PropertyResponse> list(@RequestParam(defaultValue = "false") boolean activeOnly) {
-        return propertyService.list(activeOnly);
+    public List<PropertyResponse> list(
+            @RequestParam(defaultValue = "false") boolean activeOnly,
+            @RequestParam(required = false) UUID businessId) {
+        return propertyService.list(activeOnly, businessId);
+    }
+
+    @GetMapping("/available")
+    public AvailablePropertiesResponse available(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate checkIn,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate checkOut,
+            @RequestParam(required = false) UUID businessId) {
+        return propertyService.findAvailable(checkIn, checkOut, businessId);
     }
 
     @GetMapping("/{id}")

@@ -240,6 +240,62 @@ public class ReservationRepository {
                 .update();
     }
 
+    public int updatePropertyId(
+            UUID tenantId, UUID id, UUID expectedSourcePropertyId, UUID targetPropertyId, Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET property_id = :targetPropertyId,
+                       version = version + 1,
+                       updated_at = :now
+                 WHERE id = :id
+                   AND tenant_id = :tenantId
+                   AND property_id = :expectedSourcePropertyId
+                """)
+                .param("targetPropertyId", targetPropertyId)
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .param("expectedSourcePropertyId", expectedSourcePropertyId)
+                .update();
+    }
+
+    public List<ReservationResponse> findActiveOverlappingForCalendar(
+            UUID tenantId, LocalDate from, LocalDate to, UUID businessId) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT r.id, r.tenant_id, r.property_id, r.public_token, r.guest_name, r.guest_phone, r.channel,
+                       r.agency_commission_ratio, lower(r.stay_period) AS check_in, upper(r.stay_period) AS check_out,
+                       r.status, r.total_amount_try, r.cancel_deposit_ratio,
+                       COALESCE((
+                           SELECT SUM(CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END)
+                             FROM payment_intents pi
+                            WHERE pi.reservation_id = r.id
+                              AND pi.status = 'SUCCEEDED'
+                       ), 0.00) AS paid_amount_try,
+                       r.notes, r.hold_expires_at, r.created_at, r.updated_at
+                  FROM reservations r
+                  JOIN properties p ON p.id = r.property_id
+                 WHERE r.tenant_id = :tenantId
+                   AND p.active = TRUE
+                   AND r.status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
+                   AND r.stay_period && daterange(:fromDate, :toDate, '[)')
+                """);
+        Map<String, Object> params = new HashMap<>();
+        params.put("tenantId", tenantId);
+        params.put("fromDate", Date.valueOf(from));
+        params.put("toDate", Date.valueOf(to));
+        if (businessId != null) {
+            sql.append(" AND p.business_id = :businessId");
+            params.put("businessId", businessId);
+        }
+        sql.append(" ORDER BY lower(r.stay_period) ASC, r.created_at ASC");
+
+        var spec = jdbc.sql(sql.toString());
+        for (Map.Entry<String, Object> entry : params.entrySet()) {
+            spec = spec.param(entry.getKey(), entry.getValue());
+        }
+        return spec.query(this::mapRow).list();
+    }
+
     public int countActiveHoldsForPropertyByPhone(
             UUID tenantId, UUID propertyId, String last10Digits, Instant now) {
         Integer cnt = jdbc.sql("""

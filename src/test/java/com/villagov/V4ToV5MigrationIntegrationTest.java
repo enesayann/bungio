@@ -139,10 +139,11 @@ class V4ToV5MigrationIntegrationTest {
                             PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, new BigDecimal("20000.00"))));
         });
 
-        // 3. Migrate from V4 to latest (V5)
+        // 3. Migrate from V4 to V5 specifically (V6 is verified separately)
         Flyway.configure()
                 .dataSource(ds)
                 .locations("classpath:db/migration")
+                .target("5")
                 .load()
                 .migrate();
 
@@ -221,6 +222,67 @@ class V4ToV5MigrationIntegrationTest {
                     .satisfies(b -> assertThat(b).isEqualByComparingTo("0.00"));
         } finally {
             TenantContext.clear();
+        }
+    }
+
+    @Test
+    void upgradeFromV5ToV6_createsDefaultBusinessPerTenantAndLinksAllProperties() {
+        try (PostgreSQLContainer<?> migDb = new PostgreSQLContainer<>("postgres:16-alpine")
+                .withDatabaseName("villagov_v6_mig_test")
+                .withUsername("villagov")
+                .withPassword("villagov_mig_pw")) {
+            migDb.start();
+            DriverManagerDataSource ds = new DriverManagerDataSource(
+                    migDb.getJdbcUrl(), migDb.getUsername(), migDb.getPassword());
+
+            Flyway.configure()
+                    .dataSource(ds)
+                    .locations("classpath:db/migration")
+                    .target("5")
+                    .load()
+                    .migrate();
+
+            JdbcClient jdbc = JdbcClient.create(ds);
+            UUID tenantId = UUID.randomUUID();
+            UUID propId = UUID.randomUUID();
+            jdbc.sql("""
+                    INSERT INTO tenants (id, name, slug, whatsapp_phone, iban_info, account_holder)
+                    VALUES (:id, 'Migrasyon Isletme', :slug, '+905559990011', 'TR330006200000000011112222', 'Migrasyon Ltd.')
+                    """)
+                    .param("id", tenantId)
+                    .param("slug", "mig-biz-" + tenantId.toString().substring(0, 6))
+                    .update();
+            jdbc.sql("""
+                    INSERT INTO properties (id, tenant_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
+                    VALUES (:id, :tid, 'MB-1', :slug, 'Migrasyon Villa', 'Sapanca', 4, 8000.00, 0.30, TRUE)
+                    """)
+                    .param("id", propId)
+                    .param("tid", tenantId)
+                    .param("slug", "mig-v-" + propId.toString().substring(0, 6))
+                    .update();
+
+            // Upgrade V5 -> V6 (latest)
+            Flyway.configure()
+                    .dataSource(ds)
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+
+            String iban = jdbc.sql("""
+                    SELECT b.iban_info
+                      FROM properties p
+                      JOIN businesses b ON b.id = p.business_id AND b.tenant_id = p.tenant_id
+                     WHERE p.id = :pid
+                    """)
+                    .param("pid", propId)
+                    .query(String.class)
+                    .single();
+            assertThat(iban).isEqualTo("TR330006200000000011112222");
+
+            Integer unlinked = jdbc.sql("SELECT COUNT(*) FROM properties WHERE business_id IS NULL")
+                    .query(Integer.class)
+                    .single();
+            assertThat(unlinked).isZero();
         }
     }
 }

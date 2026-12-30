@@ -89,4 +89,25 @@ public final class ReservationDtos {
     public record ReservationDetailResponse(
             ReservationResponse reservation,
             List<PaymentIntentSummary> payments) {}
+
+    public record MoveTargetOption(
+            UUID propertyId,
+            String code,
+            String name,
+            String district,
+            int maxGuests,
+            boolean lowerCapacity,
+            boolean differentOwner) {}
+
+    public record MoveOptionsResponse(
+            UUID reservationId,
+            UUID currentPropertyId,
+            String currentPropertyName,
+            int currentMaxGuests,
+            UUID businessId,
+            LocalDate checkIn,
+            LocalDate checkOut,
+            List<MoveTargetOption> options) {}
+
+    public record MoveReservationRequest(@NotNull UUID targetPropertyId) {}
 }

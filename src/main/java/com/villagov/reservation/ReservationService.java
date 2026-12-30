@@ -11,9 +11,12 @@ import com.villagov.ledger.LedgerService;
 import com.villagov.outbox.OutboxService;
 import com.villagov.payment.PaymentIntentRepository;
 import com.villagov.property.AvailabilityCacheService;
+import com.villagov.property.PropertyDtos.AvailablePropertyOption;
 import com.villagov.property.PropertyDtos.PropertyResponse;
 import com.villagov.property.PropertyService;
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
+import com.villagov.reservation.ReservationDtos.MoveOptionsResponse;
+import com.villagov.reservation.ReservationDtos.MoveTargetOption;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import java.math.BigDecimal;
@@ -24,9 +27,11 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
@@ -38,6 +43,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ReservationService {
 
     private static final String SCOPE_CREATE_HOLD = "CREATE_HOLD";
+    private static final String SCOPE_MOVE = "MOVE_RESERVATION";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final PropertyService propertyService;
@@ -409,6 +415,181 @@ public class ReservationService {
         });
         availabilityCache.evictProperty(released.propertyId());
         return released;
+    }
+
+    public MoveOptionsResponse getMoveOptions(UUID reservationId) {
+        UUID tenantId = TenantContext.requireTenantId();
+        ReservationResponse res = reservationRepository.findById(tenantId, reservationId)
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
+        PropertyResponse currentProp = propertyService.getOrThrow(res.propertyId());
+
+        List<AvailablePropertyOption> candidates = propertyService
+                .findAvailableRaw(tenantId, res.checkIn(), res.checkOut(), currentProp.businessId())
+                .stream()
+                .filter(p -> !p.id().equals(currentProp.id()))
+                .toList();
+
+        List<UUID> propertyIds = new ArrayList<>(candidates.size() + 1);
+        propertyIds.add(currentProp.id());
+        candidates.forEach(c -> propertyIds.add(c.id()));
+        Map<UUID, Set<UUID>> ownersByProp = propertyService.findOwnerUserIdsByPropertyIds(propertyIds);
+        Set<UUID> currentOwners = ownersByProp.getOrDefault(currentProp.id(), Set.of());
+
+        List<MoveTargetOption> options = candidates.stream()
+                .map(c -> {
+                    Set<UUID> targetOwners = ownersByProp.getOrDefault(c.id(), Set.of());
+                    boolean differentOwner = !currentOwners.equals(targetOwners);
+                    return new MoveTargetOption(
+                            c.id(),
+                            c.code(),
+                            c.name(),
+                            c.district(),
+                            c.maxGuests(),
+                            c.maxGuests() < currentProp.maxGuests(),
+                            differentOwner);
+                })
+                .toList();
+
+        return new MoveOptionsResponse(
+                res.id(),
+                currentProp.id(),
+                currentProp.name(),
+                currentProp.maxGuests(),
+                currentProp.businessId(),
+                res.checkIn(),
+                res.checkOut(),
+                options);
+    }
+
+    public ReservationResponse move(UUID reservationId, String idempotencyKey, UUID targetPropertyId) {
+        UUID tenantId = TenantContext.requireTenantId();
+        String hash = idempotencyService.hashPayload(Map.of(
+                "reservationId", reservationId.toString(),
+                "targetPropertyId", targetPropertyId.toString()));
+        AcquireResult acquired = idempotencyService.acquire(SCOPE_MOVE, idempotencyKey, hash);
+        if (acquired.replay()) {
+            return idempotencyService.deserialize(
+                    acquired.cachedResponse().responseBodyJson(), ReservationResponse.class);
+        }
+
+        record MoveOutcome(ReservationResponse response, UUID sourcePropertyId, UUID targetPropertyId) {}
+
+        try {
+            MoveOutcome outcome = txTemplate.execute(status -> {
+                ReservationResponse initial = reservationRepository.findById(tenantId, reservationId)
+                        .orElseThrow(() -> new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "RESERVATION_NOT_FOUND",
+                                "Reservation not found: " + reservationId));
+                UUID sourcePropertyId = initial.propertyId();
+                if (sourcePropertyId.equals(targetPropertyId)) {
+                    throw new ApiException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "SAME_PROPERTY",
+                            "Target property must be different from the current property.");
+                }
+
+                // Deterministic lock order: two property advisory locks (sorted by ID), then reservation row FOR UPDATE
+                UUID firstLock = sourcePropertyId.toString().compareTo(targetPropertyId.toString()) <= 0
+                        ? sourcePropertyId
+                        : targetPropertyId;
+                UUID secondLock = firstLock.equals(sourcePropertyId) ? targetPropertyId : sourcePropertyId;
+                reservationRepository.lockPropertyForBooking(firstLock);
+                reservationRepository.lockPropertyForBooking(secondLock);
+
+                ReservationResponse res = reservationRepository.findByIdForUpdate(tenantId, reservationId)
+                        .orElseThrow(() -> new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "RESERVATION_NOT_FOUND",
+                                "Reservation not found: " + reservationId));
+
+                if (!res.propertyId().equals(sourcePropertyId)) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "RESERVATION_STATE_CHANGED",
+                            "Reservation moved concurrently. Please retry.");
+                }
+                if (res.status() != ReservationStatus.HOLD
+                        && res.status() != ReservationStatus.CONFIRMED
+                        && res.status() != ReservationStatus.PAID_IN_FULL) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "MOVE_NOT_ALLOWED",
+                            "Only HOLD, CONFIRMED, or PAID_IN_FULL reservations can be moved, current: "
+                                    + res.status());
+                }
+
+                LocalDate todayIstanbul = LocalDate.ofInstant(clock.instant(), businessZoneId);
+                if (res.checkIn().isBefore(todayIstanbul)) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "MOVE_PAST_CHECKIN_NOT_ALLOWED",
+                            "Reservations with past check-in dates cannot be moved.");
+                }
+                if (paymentIntentRepository.hasActivePendingOrUnknownIntent(reservationId)) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "PAYMENT_IN_FLIGHT",
+                            "Cannot move reservation while a payment or refund is PENDING or UNKNOWN.");
+                }
+
+                PropertyResponse sourceProp = propertyService.getOrThrow(sourcePropertyId);
+                PropertyResponse targetProp = propertyService.getOrThrow(targetPropertyId);
+                if (!targetProp.active()) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT, "PROPERTY_INACTIVE", "Target property is not active.");
+                }
+                if (!sourceProp.businessId().equals(targetProp.businessId())) {
+                    throw new ApiException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "DIFFERENT_BUSINESS",
+                            "Reservations can only be moved between properties belonging to the same business.");
+                }
+
+                Instant now = clock.instant();
+                int updated = reservationRepository.updatePropertyId(
+                        tenantId, reservationId, sourcePropertyId, targetPropertyId, now);
+                if (updated != 1) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "RESERVATION_STATE_CHANGED",
+                            "Reservation state changed concurrently during move.");
+                }
+
+                outboxService.enqueueForTenant(
+                        tenantId,
+                        "RESERVATION",
+                        reservationId,
+                        "RESERVATION_MOVED",
+                        Map.of(
+                                "reservationId", reservationId.toString(),
+                                "sourcePropertyId", sourcePropertyId.toString(),
+                                "targetPropertyId", targetPropertyId.toString(),
+                                "checkIn", res.checkIn().toString(),
+                                "checkOut", res.checkOut().toString()));
+
+                ReservationResponse moved = reservationRepository.findById(tenantId, reservationId).orElseThrow();
+                idempotencyService.completeInCurrentTx(SCOPE_MOVE, idempotencyKey, HttpStatus.OK.value(), moved);
+                return new MoveOutcome(moved, sourcePropertyId, targetPropertyId);
+            });
+
+            availabilityCache.evictProperty(outcome.sourcePropertyId());
+            availabilityCache.evictProperty(outcome.targetPropertyId());
+            return outcome.response();
+        } catch (DataAccessException ex) {
+            idempotencyService.release(SCOPE_MOVE, idempotencyKey);
+            if ("23P01".equals(GlobalExceptionHandler.extractSqlState(ex))) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "DATE_RANGE_UNAVAILABLE",
+                        "Target property already has an overlapping active reservation for these dates.");
+            }
+            throw ex;
+        } catch (RuntimeException ex) {
+            idempotencyService.release(SCOPE_MOVE, idempotencyKey);
+            throw ex;
+        }
     }
 
     public static String generatePublicToken() {
