@@ -1,0 +1,105 @@
+import { formatTrRange } from "@/lib/dates";
+import { formatTry } from "@/lib/format";
+import { formatReservationCode } from "@/lib/status";
+
+/**
+ * Normalizes a Turkish phone number into digits for wa.me links (905XXXXXXXXX).
+ */
+export function normalizeTrPhoneForWa(raw: string | null | undefined): string {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("90") && digits.length >= 12) return digits.slice(0, 12);
+  if (digits.startsWith("0") && digits.length >= 11) return `9${digits.slice(0, 11)}`;
+  if (digits.length === 10) return `90${digits}`;
+  if (digits.startsWith("90")) return digits;
+  return `90${digits}`;
+}
+
+/**
+ * Formats input cleanly as `+90 5XX XXX XX XX` while typing.
+ */
+export function formatTrPhoneInput(raw: string): string {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("90")) digits = digits.slice(2);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  digits = digits.slice(0, 10);
+
+  if (!digits) return "";
+  const p1 = digits.slice(0, 3);
+  const p2 = digits.slice(3, 6);
+  const p3 = digits.slice(6, 8);
+  const p4 = digits.slice(8, 10);
+  const parts = [p1, p2, p3, p4].filter(Boolean);
+  return `+90 ${parts.join(" ")}`;
+}
+
+export function buildWaMeHref(phone: string | null | undefined, message: string): string {
+  const clean = normalizeTrPhoneForWa(phone);
+  const encoded = encodeURIComponent(message);
+  if (!clean) return `https://wa.me/?text=${encoded}`;
+  return `https://wa.me/${clean}?text=${encoded}`;
+}
+
+export function buildHoldGuestMessage(params: {
+  guestName: string;
+  propertyName: string;
+  checkIn: string;
+  checkOut: string;
+  totalAmountTry: number;
+  depositAmountTry: number | null;
+  holdMinutesLabel: string;
+  publicUrl: string;
+  publicToken: string;
+}): string {
+  const code = formatReservationCode(params.publicToken);
+  const depositLine =
+    params.depositAmountTry && params.depositAmountTry > 0
+      ? `\nKapora: ${formatTry(params.depositAmountTry)}`
+      : "";
+  return [
+    `Merhaba ${params.guestName},`,
+    `${params.propertyName} için ön rezervasyonunuz oluşturuldu (${code}).`,
+    `Tarihler: ${formatTrRange(params.checkIn, params.checkOut)}`,
+    `Toplam Tutar: ${formatTry(params.totalAmountTry)}${depositLine}`,
+    `Takvim kilidi süresi: ${params.holdMinutesLabel}`,
+    `Ödeme bilgileri ve rezervasyon özeti için:\n${params.publicUrl}`,
+  ].join("\n");
+}
+
+export function buildDepositConfirmedMessage(params: {
+  guestName: string;
+  propertyName: string;
+  checkIn: string;
+  checkOut: string;
+  paidAmountTry: number;
+  remainingAmountTry: number;
+  publicUrl: string;
+  publicToken: string;
+}): string {
+  const code = formatReservationCode(params.publicToken);
+  const statusLine =
+    params.remainingAmountTry <= 0
+      ? "Ödemeniz tamamlandı, rezervasyonunuz kesinleşti."
+      : `Ödemeniz alındı, rezervasyonunuz onaylandı. Kalan tutar: ${formatTry(params.remainingAmountTry)}`;
+  return [
+    `Merhaba ${params.guestName},`,
+    `${params.propertyName} (${formatTrRange(params.checkIn, params.checkOut)}) — ${code}`,
+    `Alınan Ödeme: ${formatTry(params.paidAmountTry)}`,
+    statusLine,
+    `Rezervasyon detayınız:\n${params.publicUrl}`,
+  ].join("\n");
+}
+
+export function buildGuestReceiptMessage(params: {
+  businessName: string;
+  propertyName: string;
+  publicToken: string;
+  checkIn: string;
+  checkOut: string;
+}): string {
+  const code = formatReservationCode(params.publicToken);
+  return `Merhaba ${params.businessName}, ${params.propertyName} (${formatTrRange(
+    params.checkIn,
+    params.checkOut
+  )}) ${code} kodlu rezervasyonum hakkında yazıyorum / dekontumu paylaşıyorum.`;
+}

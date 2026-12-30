@@ -22,7 +22,7 @@ public final class AuthDtos {
             @Size(max = 160) String accountHolder) {}
 
     public record LoginRequest(
-            @NotBlank @Email String email,
+            @NotBlank @Size(max = 255) String email,
             @NotBlank String password) {}
 
     public record ChangePasswordRequest(

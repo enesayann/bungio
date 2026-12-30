@@ -154,3 +154,37 @@ export interface CancelReservationResponse {
   refundIntentId: string | null;
   refundStatus: string;
 }
+
+export interface TodayDashboardResponse {
+  businessDate: string;
+  todayCheckInCount: number;
+  todayCheckOutCount: number;
+  activeHoldCount: number;
+  unknownBankPaymentsCount: number;
+  monthNetCollectedTry: number;
+  monthBankCollectedTry: number;
+  monthCashCollectedTry: number;
+  todayCheckIns: Reservation[];
+  todayCheckOuts: Reservation[];
+  activeHolds: Reservation[];
+}
+
+export interface PublicReservationView {
+  publicToken: string;
+  status: ReservationStatus;
+  propertySlug: string;
+  propertyName: string;
+  district: string;
+  guestName: string;
+  checkIn: string;
+  checkOut: string;
+  totalAmountTry: number;
+  paidAmountTry: number;
+  remainingAmountTry: number;
+  holdExpiresAt: string | null;
+  businessName: string;
+  businessWhatsappPhone: string | null;
+  ibanInfo: string | null;
+  accountHolder: string | null;
+  cancellationPolicy: string;
+}

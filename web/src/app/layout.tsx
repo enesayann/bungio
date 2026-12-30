@@ -1,28 +1,33 @@
 import type { Metadata, Viewport } from "next";
-import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { IBM_Plex_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ["latin", "latin-ext"],
-  weight: ["400", "500", "600", "700"],
+  weight: ["400", "500", "600", "700", "800"],
   variable: "--font-plus-jakarta",
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ["latin", "latin-ext"],
   weight: ["400", "500", "600", "700"],
-  variable: "--font-jetbrains-mono",
+  variable: "--font-ibm-plex-mono",
 });
 
 export const metadata: Metadata = {
-  title: "Villagov — İşletmeci Takvimi",
-  description: "Sapanca villa ve bungalov rezervasyon, ödeme ve boşluk doldurma paneli.",
+  title: "Villagov — Sapanca Villa & Bungalov Rezervasyon",
+  description: "Sapanca villa ve bungalov rezervasyon, kapora ve misafir bilgilendirme uygulaması.",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Villagov",
+  },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#14532d",
+  themeColor: "#14532D",
 };
 
 export default function RootLayout({
@@ -31,8 +36,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="tr" className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}>
-      <body className="font-sans antialiased bg-[#fafaf9] text-[#1c1917]">{children}</body>
+    <html lang="tr" className={`${plusJakarta.variable} ${ibmPlexMono.variable}`}>
+      <body className="font-sans antialiased bg-[#FAFAF9] text-[#1C1917]">{children}</body>
     </html>
   );
 }

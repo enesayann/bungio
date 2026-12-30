@@ -1,6 +1,8 @@
 @import "tailwindcss";
+@import "react-day-picker/style.css";
 
 :root {
+  color-scheme: light;
   --bg-page: #fafaf9;
   --bg-card: #ffffff;
   --bg-muted: #f5f5f4;
@@ -9,18 +11,37 @@
   --text-secondary: #57534e;
   --color-pine: #14532d;
   --color-pine-hover: #166534;
-  --color-amber: #b45309;
-  --hold-bg: #fef08a;
-  --hold-border: #ca8a04;
-  --hold-text: #713f12;
-  --booked-bg: #dc2626;
-  --booked-border: #b91c1c;
-  --booked-text: #ffffff;
+
+  /* Status tokens */
+  --hold-bg: #fef3c7;
+  --hold-border: #f59e0b;
+  --hold-text: #92400e;
+  --confirmed-bg: #dbeafe;
+  --confirmed-border: #93c5fd;
+  --confirmed-text: #1e40af;
+  --paid-bg: #dcfce7;
+  --paid-border: #86efac;
+  --paid-text: #14532d;
+  --unknown-bg: #ede9fe;
+  --unknown-border: #c4b5fd;
+  --unknown-text: #6d28d9;
+
+  /* react-day-picker light pine tokens */
+  --rdp-accent-color: #14532d;
+  --rdp-accent-background-color: #dcfce7;
+  --rdp-range_middle-background-color: #dcfce7;
+  --rdp-range_middle-color: #14532d;
+  --rdp-today-color: #14532d;
+  --rdp-day-height: 40px;
+  --rdp-day-width: 40px;
+  --rdp-day_button-height: 38px;
+  --rdp-day_button-width: 38px;
+  --rdp-day_button-border-radius: 8px;
 }
 
 @theme inline {
   --font-sans: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+  --font-mono: var(--font-ibm-plex-mono), "IBM Plex Mono", ui-monospace, monospace;
 }
 
 html,
@@ -39,6 +60,20 @@ textarea {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.rdp-root {
+  --rdp-accent-color: #14532d;
+  --rdp-accent-background-color: #dcfce7;
+  font-size: 14px;
+}
+
+/* Base UI Drawer smooth light transitions */
+[data-starting-style],
+[data-ending-style] {
+  transition-property: transform, opacity;
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

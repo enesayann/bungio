@@ -372,6 +372,39 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
         assertThat(refreshed.getBody().remainingAmountTry()).isEqualByComparingTo("14000.00");
     }
 
+    @Test
+    void operatorCanLoginWithFormattedTurkishPhoneNumber_andWrongPasswordReturns401() {
+        HttpHeaders anon = new HttpHeaders();
+        anon.set("X-Test-Anonymous", "true");
+        String uniqueEmail = "phone-" + UUID.randomUUID() + "@test.local";
+        String uniqueLast4 = String.format("%04d", Math.abs(uniqueEmail.hashCode()) % 10000);
+        String phone = "+90555999" + uniqueLast4;
+
+        ResponseEntity<AuthResponse> regResp = rest.postForEntity(
+                "/api/v1/auth/register",
+                new HttpEntity<>(new RegisterOperatorRequest(
+                        "Telefon Giris Villa", "Test Isletmeci", uniqueEmail, "GucluSifre2026!", phone, null, null), anon),
+                AuthResponse.class);
+        assertThat(regResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        // Login with formatted Turkish phone (leading 0 + spaces)
+        String formattedPhone = "0555 999 " + uniqueLast4.substring(0, 2) + " " + uniqueLast4.substring(2);
+        ResponseEntity<AuthResponse> phoneLogin = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(formattedPhone, "GucluSifre2026!"), anon),
+                AuthResponse.class);
+        assertThat(phoneLogin.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(phoneLogin.getBody().user().email()).isEqualTo(uniqueEmail);
+
+        // Wrong password with phone returns 401
+        ResponseEntity<String> wrongPwd = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(formattedPhone, "YanlisSifre!"), anon),
+                String.class);
+        assertThat(wrongPwd.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(wrongPwd.getBody()).contains("INVALID_CREDENTIALS");
+    }
+
     private AuthResponse registerOperator(String businessName, String email) {
         HttpHeaders anon = new HttpHeaders();
         anon.set("X-Test-Anonymous", "true");

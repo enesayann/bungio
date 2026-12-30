@@ -1,0 +1,62 @@
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import { backendUrl, forwardedHeaders, setSessionCookie, verifySameOrigin } from "@/lib/server-proxy";
+
+export async function POST(request: NextRequest) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json(
+      { code: "INVALID_ORIGIN", detail: "Geçersiz istek kaynağı." },
+      { status: 403 }
+    );
+  }
+
+  let bodyText: string;
+  try {
+    bodyText = await request.text();
+  } catch {
+    return NextResponse.json({ code: "INVALID_BODY", detail: "Geçersiz istek." }, { status: 400 });
+  }
+
+  try {
+    const upstream = await fetch(backendUrl("/api/v1/auth/register"), {
+      method: "POST",
+      headers: {
+        ...forwardedHeaders(request),
+        "Content-Type": "application/json",
+      },
+      body: bodyText,
+      cache: "no-store",
+    });
+
+    const text = await upstream.text();
+    if (!upstream.ok) {
+      return new NextResponse(text || JSON.stringify({ code: "REGISTER_FAILED" }), {
+        status: upstream.status,
+        headers: { "Content-Type": upstream.headers.get("content-type") || "application/json" },
+      });
+    }
+
+    const data = JSON.parse(text) as {
+      accessToken: string;
+      expiresAt: string;
+      user: { id: string; tenantId: string; email: string; fullName: string; role: string };
+      tenant: { id: string; name: string; slug: string };
+    };
+
+    const response = NextResponse.json(
+      {
+        expiresAt: data.expiresAt,
+        user: data.user,
+        tenant: data.tenant,
+      },
+      { status: 201 }
+    );
+    setSessionCookie(response, data.accessToken);
+    return response;
+  } catch {
+    return NextResponse.json(
+      { code: "BACKEND_UNAVAILABLE", detail: "Sunucuya şu an ulaşılamıyor." },
+      { status: 502 }
+    );
+  }
+}

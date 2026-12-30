@@ -120,10 +120,17 @@ public class AuthService {
     }
 
     public AuthResponse login(LoginRequest req) {
-        String email = normalizeEmail(req.email());
-        UserRow user = findUserByEmail(email)
-                .orElseThrow(() -> new ApiException(
-                        HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password."));
+        String identifier = req.email() == null ? "" : req.email().trim();
+        UserRow user;
+        if (identifier.contains("@")) {
+            user = findUserByEmail(normalizeEmail(identifier))
+                    .orElseThrow(() -> new ApiException(
+                            HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password."));
+        } else {
+            user = findOperatorByPhone(identifier)
+                    .orElseThrow(() -> new ApiException(
+                            HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password."));
+        }
 
         if (!user.active() || !passwordEncoder.matches(req.password(), user.passwordHash())) {
             throw new ApiException(
@@ -359,6 +366,29 @@ public class AuthService {
                 .param("email", email)
                 .query(this::mapUser)
                 .optional();
+    }
+
+    private java.util.Optional<UserRow> findOperatorByPhone(String rawPhone) {
+        String digits = rawPhone.replaceAll("[^0-9]", "");
+        if (digits.length() < 10) {
+            return java.util.Optional.empty();
+        }
+        String last10 = digits.substring(digits.length() - 10);
+        List<UserRow> matches = jdbc.sql("""
+                SELECT u.id, u.tenant_id, u.email, u.password_hash, u.full_name, u.role, u.active, u.token_version
+                  FROM users u
+                  JOIN tenants t ON t.id = u.tenant_id
+                 WHERE u.role = 'OPERATOR'
+                   AND u.active = TRUE
+                   AND RIGHT(REGEXP_REPLACE(COALESCE(t.whatsapp_phone, ''), '[^0-9]', '', 'g'), 10) = :last10
+                """)
+                .param("last10", last10)
+                .query(this::mapUser)
+                .list();
+        if (matches.size() != 1) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(matches.get(0));
     }
 
     private java.util.Optional<UserRow> findUserById(UUID id) {

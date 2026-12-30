@@ -1,3 +1,6 @@
+import { format, parseISO, subDays } from "date-fns";
+import { tr } from "date-fns/locale";
+
 const ISTANBUL_TZ = "Europe/Istanbul";
 
 const MONTHS_SHORT_TR = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
@@ -38,6 +41,14 @@ export function todayIstanbul(): string {
 export function parseYmd(ymd: string): { year: number; month: number; day: number } {
   const [y, m, d] = ymd.split("-").map(Number);
   return { year: y, month: m, day: d };
+}
+
+export function ymdToDate(ymd: string): Date {
+  return parseISO(`${ymd}T12:00:00`);
+}
+
+export function dateToYmd(date: Date): string {
+  return format(date, "yyyy-MM-dd");
 }
 
 function formatUtcDate(date: Date): string {
@@ -88,6 +99,31 @@ export function formatShortDateTr(ymd: string): string {
   return `${day} ${MONTHS_SHORT_TR[month - 1]}`;
 }
 
+export function formatTrShortDate(ymd: string): string {
+  return format(ymdToDate(ymd), "d MMM", { locale: tr });
+}
+
+export function formatTrFullDate(ymd: string): string {
+  return format(ymdToDate(ymd), "d MMMM yyyy, EEE", { locale: tr });
+}
+
+export function formatTrRange(checkIn: string, checkOut: string): string {
+  return `${format(ymdToDate(checkIn), "d MMM", { locale: tr })} – ${format(ymdToDate(checkOut), "d MMM yyyy", { locale: tr })}`;
+}
+
+export function getCancelDeadlineDate(checkIn: string): string {
+  return format(subDays(ymdToDate(checkIn), 7), "d MMMM yyyy", { locale: tr });
+}
+
+export function formatIstanbulTime(isoInstant: string | null): string {
+  if (!isoInstant) return "";
+  return new Intl.DateTimeFormat("tr-TR", {
+    timeZone: ISTANBUL_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(isoInstant));
+}
+
 export function formatDateRangeTr(checkIn: string, checkOut: string): string {
   return `${formatShortDateTr(checkIn)} – ${formatShortDateTr(checkOut)}`;
 }
@@ -110,15 +146,11 @@ export function addMonths(year: number, month: number, delta: number): { year: n
   return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1 };
 }
 
-/**
- * Returns 7-column Monday-first grid cells for a given month (null = leading/trailing pad).
- */
 export function getMonthGrid(year: number, month: number): Array<string | null> {
   const first = monthStartYmd(year, month);
   const nextMonthFirst = monthEndExclusiveYmd(year, month);
   const daysInMonth = diffDays(first, nextMonthFirst);
 
-  // Convert Sunday=0..Saturday=6 into Monday=0..Sunday=6
   const startOffset = (weekdayIndex(first) + 6) % 7;
   const cells: Array<string | null> = [];
   for (let i = 0; i < startOffset; i++) {
