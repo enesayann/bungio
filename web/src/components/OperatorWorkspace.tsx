@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Undo2 } from "lucide-react";
 import { ApiClientError, apiRequest, generateIdempotencyKey } from "@/lib/api";
@@ -24,6 +24,8 @@ import type {
   Reservation,
 } from "@/lib/types";
 import { TopBar } from "@/components/TopBar";
+import { AppSidebar } from "@/components/AppSidebar";
+import { CalendarFilterBar, EMPTY_FILTERS, type CalendarFilters } from "@/components/CalendarFilterBar";
 import { TimelineCalendar } from "@/components/TimelineCalendar";
 import { MonthlyCalendar } from "@/components/MonthlyCalendar";
 import { AvailableFinderSheet } from "@/components/AvailableFinderSheet";
@@ -31,8 +33,6 @@ import { CreateReservationSheet } from "@/components/CreateReservationSheet";
 import { ReservationDetailSheet } from "@/components/ReservationDetailSheet";
 import { ManageEntitiesSheet } from "@/components/ManageEntitiesSheet";
 import { BottomSheet } from "@/components/BottomSheet";
-
-const TIMELINE_DAYS = 14;
 
 export function OperatorWorkspace() {
   const router = useRouter();
@@ -44,9 +44,12 @@ export function OperatorWorkspace() {
   const [viewMode, setViewMode] = useState<"timeline" | "monthly">("timeline");
 
   const [timelineFrom, setTimelineFrom] = useState(initialToday);
+  const [dayCount, setDayCount] = useState<14 | 30>(14);
+  const [density, setDensity] = useState<"compact" | "comfortable">("compact");
   const [monthYear, setMonthYear] = useState(initialParsed.year);
   const [monthNum, setMonthNum] = useState(initialParsed.month);
   const [monthlyPropertyId, setMonthlyPropertyId] = useState("");
+  const [filters, setFilters] = useState<CalendarFilters>(EMPTY_FILTERS);
 
   const [calendar, setCalendar] = useState<CalendarResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -57,7 +60,7 @@ export function OperatorWorkspace() {
   const [finderOpen, setFinderOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [createCtx, setCreateCtx] = useState<{
-    property: Property;
+    property: Property | null;
     checkIn: string;
     checkOut?: string;
     key: number;
@@ -95,9 +98,16 @@ export function OperatorWorkspace() {
   }, []);
 
   const loadCalendar = useCallback(
-    async (bizId: string, mode: "timeline" | "monthly", tFrom: string, y: number, m: number) => {
+    async (
+      bizId: string,
+      mode: "timeline" | "monthly",
+      tFrom: string,
+      dCount: 14 | 30,
+      y: number,
+      m: number
+    ) => {
       const from = mode === "timeline" ? tFrom : monthStartYmd(y, m);
-      const to = mode === "timeline" ? addDays(tFrom, TIMELINE_DAYS) : monthEndExclusiveYmd(y, m);
+      const to = mode === "timeline" ? addDays(tFrom, dCount) : monthEndExclusiveYmd(y, m);
       const qs = new URLSearchParams({ from, to });
       if (bizId) qs.set("businessId", bizId);
       const data = await apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`);
@@ -120,7 +130,7 @@ export function OperatorWorkspace() {
         const bizId = overrideBizId !== undefined ? overrideBizId : selectedBusinessId;
         await Promise.all([
           loadBusinesses(),
-          loadCalendar(bizId, viewMode, timelineFrom, monthYear, monthNum),
+          loadCalendar(bizId, viewMode, timelineFrom, dayCount, monthYear, monthNum),
         ]);
       } catch (err) {
         if (err instanceof ApiClientError && err.status === 401) {
@@ -132,7 +142,7 @@ export function OperatorWorkspace() {
         setLoading(false);
       }
     },
-    [loadBusinesses, loadCalendar, monthNum, monthYear, router, selectedBusinessId, timelineFrom, viewMode]
+    [dayCount, loadBusinesses, loadCalendar, monthNum, monthYear, router, selectedBusinessId, timelineFrom, viewMode]
   );
 
   useEffect(() => {
@@ -140,7 +150,7 @@ export function OperatorWorkspace() {
     const from = viewMode === "timeline" ? timelineFrom : monthStartYmd(monthYear, monthNum);
     const to =
       viewMode === "timeline"
-        ? addDays(timelineFrom, TIMELINE_DAYS)
+        ? addDays(timelineFrom, dayCount)
         : monthEndExclusiveYmd(monthYear, monthNum);
     const qs = new URLSearchParams({ from, to });
     if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
@@ -175,7 +185,7 @@ export function OperatorWorkspace() {
     return () => {
       active = false;
     };
-  }, [monthNum, monthYear, router, selectedBusinessId, timelineFrom, viewMode]);
+  }, [dayCount, monthNum, monthYear, router, selectedBusinessId, timelineFrom, viewMode]);
 
   // Auto-hide 10-second Undo bar
   useEffect(() => {
@@ -183,6 +193,62 @@ export function OperatorWorkspace() {
     const t = setTimeout(() => setUndoState(null), 10_000);
     return () => clearTimeout(t);
   }, [undoState]);
+
+  const rawProperties = useMemo(() => calendar?.properties ?? [], [calendar]);
+  const rawReservations = useMemo(() => calendar?.reservations ?? [], [calendar]);
+
+  // Apply non-destructive client filters (keep Move Mode unfiltered so all eligible targets appear)
+  const { visibleProperties, visibleReservations } = useMemo(() => {
+    if (moveContext) {
+      return { visibleProperties: rawProperties, visibleReservations: rawReservations };
+    }
+    const q = filters.query.trim().toLocaleLowerCase("tr-TR");
+    const filteredRes = rawReservations.filter((r) => {
+      if (filters.channel && r.channel !== filters.channel) return false;
+      if (filters.status && r.status !== filters.status) return false;
+      if (filters.onlyPendingHold && r.status !== "HOLD") return false;
+      return true;
+    });
+
+    const props = rawProperties.filter((p) => {
+      if (filters.minGuests > 0 && p.maxGuests < filters.minGuests) return false;
+
+      if (q) {
+        const nameMatch =
+          p.name.toLocaleLowerCase("tr-TR").includes(q) ||
+          p.businessName.toLocaleLowerCase("tr-TR").includes(q);
+        const guestMatch = rawReservations.some(
+          (r) => r.propertyId === p.id && r.guestName.toLocaleLowerCase("tr-TR").includes(q)
+        );
+        if (!nameMatch && !guestMatch) return false;
+      }
+
+      if (filters.channel || filters.status || filters.onlyPendingHold) {
+        if (!filteredRes.some((r) => r.propertyId === p.id)) return false;
+      }
+
+      if (filters.onlyWithGap && viewMode === "timeline") {
+        // Show properties that have at least 1 free night inside the current timeline window
+        const propActive = rawReservations.filter(
+          (r) => r.propertyId === p.id && r.status !== "CANCELLED" && r.status !== "EXPIRED"
+        );
+        let hasFreeNight = false;
+        for (let i = 0; i < dayCount; i++) {
+          const d = addDays(timelineFrom, i);
+          const occupied = propActive.some((r) => r.checkIn <= d && d < r.checkOut);
+          if (!occupied) {
+            hasFreeNight = true;
+            break;
+          }
+        }
+        if (!hasFreeNight) return false;
+      }
+
+      return true;
+    });
+
+    return { visibleProperties: props, visibleReservations: filteredRes };
+  }, [dayCount, filters, moveContext, rawProperties, rawReservations, timelineFrom, viewMode]);
 
   async function handleLogout() {
     await apiRequest("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -202,8 +268,7 @@ export function OperatorWorkspace() {
       }
       setDetailCtx(null);
       setViewMode("timeline");
-      // Make sure the reservation's dates are visible in the timeline window
-      if (reservation.checkIn < timelineFrom || reservation.checkOut > addDays(timelineFrom, TIMELINE_DAYS)) {
+      if (reservation.checkIn < timelineFrom || reservation.checkOut > addDays(timelineFrom, dayCount)) {
         setTimelineFrom(reservation.checkIn);
       }
       setMoveContext({ reservation, options });
@@ -265,7 +330,7 @@ export function OperatorWorkspace() {
 
   function handleFinderPick(option: AvailablePropertyOption, checkIn: string, checkOut: string) {
     const matchedProp: Property =
-      calendar?.properties.find((p) => p.id === option.id) ?? {
+      rawProperties.find((p) => p.id === option.id) ?? {
         id: option.id,
         businessId: option.businessId,
         businessName: option.businessName,
@@ -285,77 +350,204 @@ export function OperatorWorkspace() {
     setCreateCtx({ property: matchedProp, checkIn, checkOut, key: Date.now() });
   }
 
-  const properties = calendar?.properties ?? [];
-  const reservations = calendar?.reservations ?? [];
+  function openNewReservationFromToolbar() {
+    const defaultProp = visibleProperties[0] ?? rawProperties[0] ?? null;
+    if (!defaultProp) {
+      showToast("Önce bir bungalov veya villa ekleyin.");
+      return;
+    }
+    setCreateCtx({
+      property: defaultProp,
+      checkIn: todayIstanbul(),
+      checkOut: addDays(todayIstanbul(), 2),
+      key: Date.now(),
+    });
+  }
 
   return (
-    <div className="min-h-dvh bg-[#fafaf9] pb-20">
-      <TopBar
-        businesses={businesses}
-        selectedBusinessId={selectedBusinessId}
-        onSelectBusiness={(id) => {
-          setSelectedBusinessId(id);
-          setMoveContext(null);
-        }}
-        viewMode={viewMode}
-        onChangeView={(mode) => {
-          setViewMode(mode);
-          if (mode === "monthly") setMoveContext(null);
-        }}
-        onOpenFinder={() => setFinderOpen(true)}
+    <div className="min-h-dvh bg-[#fafaf9] flex">
+      {/* Desktop Left Sidebar */}
+      <AppSidebar
         onOpenManage={() => setManageOpen(true)}
+        onOpenFinder={() => setFinderOpen(true)}
         onLogout={handleLogout}
       />
 
-      <main className="max-w-7xl mx-auto px-3 py-3 space-y-3">
-        {error && (
-          <div
-            role="alert"
-            className="rounded-md border border-red-300 bg-red-50 px-3 py-2.5 text-sm text-red-800"
-          >
-            {error}
-          </div>
-        )}
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col pb-16 lg:pb-6">
+        {/* Mobile TopBar (hidden on desktop where sidebar + toolbar take over) */}
+        <div className="lg:hidden">
+          <TopBar
+            businesses={businesses}
+            selectedBusinessId={selectedBusinessId}
+            onSelectBusiness={(id) => {
+              setSelectedBusinessId(id);
+              setMoveContext(null);
+            }}
+            viewMode={viewMode}
+            onChangeView={(mode) => {
+              setViewMode(mode);
+              if (mode === "monthly") setMoveContext(null);
+            }}
+            onOpenFinder={() => setFinderOpen(true)}
+            onOpenManage={() => setManageOpen(true)}
+            onLogout={handleLogout}
+          />
+        </div>
 
-        {loading && !calendar ? (
-          <div className="bg-white border border-[#e7e5e4] rounded-lg py-12 text-center text-sm text-[#57534e]">
-            Takvim yükleniyor...
+        {/* Desktop Compact Top Strip */}
+        <div className="hidden lg:flex items-center justify-between gap-3 px-4 py-2.5 bg-white border-b border-[#e7e5e4] sticky top-0 z-30">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-base font-bold text-[#1c1917]">Takvim</h1>
+            <select
+              aria-label="İşletme seç"
+              value={selectedBusinessId}
+              onChange={(e) => {
+                setSelectedBusinessId(e.target.value);
+                setMoveContext(null);
+              }}
+              className="min-h-[38px] rounded-md border border-[#d6d3d1] bg-white px-2.5 text-xs font-semibold text-[#1c1917]"
+            >
+              <option value="">Tüm İşletmeler</option>
+              {businesses.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
           </div>
-        ) : viewMode === "timeline" ? (
-          <TimelineCalendar
-            fromDate={timelineFrom}
-            dayCount={TIMELINE_DAYS}
-            properties={properties}
-            reservations={reservations}
-            moveContext={moveContext}
-            onShiftWindow={(delta) => setTimelineFrom((prev) => addDays(prev, delta))}
-            onJumpToday={() => setTimelineFrom(todayIstanbul())}
-            onTapEmptyDay={(prop, day) => setCreateCtx({ property: prop, checkIn: day, key: Date.now() })}
-            onTapReservation={(res, prop) => setDetailCtx({ reservation: res, property: prop })}
-            onSelectMoveTarget={(targetId) => {
-              const target = moveContext?.options.options.find((o) => o.propertyId === targetId) ?? null;
-              setMoveConfirmTarget(target);
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-md border border-[#d6d3d1] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setViewMode("timeline")}
+                className={`min-h-[38px] px-3 text-xs font-semibold ${
+                  viewMode === "timeline"
+                    ? "bg-[#14532d] text-white"
+                    : "bg-white text-[#44403c] hover:bg-[#f5f5f4]"
+                }`}
+              >
+                Çizelge
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode("monthly");
+                  setMoveContext(null);
+                }}
+                className={`min-h-[38px] px-3 text-xs font-semibold border-l border-[#d6d3d1] ${
+                  viewMode === "monthly"
+                    ? "bg-[#14532d] text-white"
+                    : "bg-white text-[#44403c] hover:bg-[#f5f5f4]"
+                }`}
+              >
+                Aylık
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <main className="px-3 lg:px-4 py-3 space-y-2.5 flex-1">
+          {error && (
+            <div
+              role="alert"
+              className="rounded-md border border-red-300 bg-red-50 px-3 py-2.5 text-sm text-red-800"
+            >
+              {error}
+            </div>
+          )}
+
+          {viewMode === "timeline" && !moveContext && (
+            <CalendarFilterBar
+              filters={filters}
+              totalProperties={rawProperties.length}
+              visibleProperties={visibleProperties.length}
+              onChange={setFilters}
+            />
+          )}
+
+          {loading && !calendar ? (
+            <div className="bg-white border border-[#e7e5e4] rounded-lg py-12 text-center text-sm text-[#57534e]">
+              Takvim yükleniyor...
+            </div>
+          ) : viewMode === "timeline" ? (
+            <TimelineCalendar
+              fromDate={timelineFrom}
+              dayCount={dayCount}
+              density={density}
+              properties={visibleProperties}
+              reservations={visibleReservations}
+              selectedReservationId={detailCtx?.reservation.id ?? null}
+              moveContext={moveContext}
+              onShiftWindow={(delta) => setTimelineFrom((prev) => addDays(prev, delta))}
+              onJumpDate={(ymd) => setTimelineFrom(ymd)}
+              onChangeDayCount={setDayCount}
+              onChangeDensity={setDensity}
+              onOpenNewReservation={openNewReservationFromToolbar}
+              onTapEmptyDay={(prop, day) => setCreateCtx({ property: prop, checkIn: day, key: Date.now() })}
+              onTapReservation={(res, prop) => setDetailCtx({ reservation: res, property: prop })}
+              onSelectMoveTarget={(targetId) => {
+                const target = moveContext?.options.options.find((o) => o.propertyId === targetId) ?? null;
+                setMoveConfirmTarget(target);
+              }}
+              onCancelMoveMode={() => setMoveContext(null)}
+            />
+          ) : (
+            <MonthlyCalendar
+              year={monthYear}
+              month={monthNum}
+              properties={rawProperties}
+              selectedPropertyId={monthlyPropertyId}
+              reservations={rawReservations}
+              onSelectProperty={setMonthlyPropertyId}
+              onShiftMonth={(delta) => {
+                const next = addMonths(monthYear, monthNum, delta);
+                setMonthYear(next.year);
+                setMonthNum(next.month);
+              }}
+              onTapEmptyDay={(prop, day) => setCreateCtx({ property: prop, checkIn: day, key: Date.now() })}
+              onTapReservation={(res, prop) => setDetailCtx({ reservation: res, property: prop })}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Desktop Split-View Right Drawer */}
+      {detailCtx && (
+        <ReservationDetailSheet
+          key={`dock-${detailCtx.reservation.id}`}
+          variant="docked"
+          open={Boolean(detailCtx)}
+          reservation={detailCtx.reservation}
+          property={detailCtx.property}
+          onClose={() => setDetailCtx(null)}
+          onChanged={async (msg) => {
+            if (msg) showToast(msg);
+            await refreshAll();
+          }}
+          onStartMove={handleStartMove}
+        />
+      )}
+
+      {/* Mobile Bottom Sheet Detail Drawer */}
+      {detailCtx && (
+        <div className="lg:hidden">
+          <ReservationDetailSheet
+            key={`sheet-${detailCtx.reservation.id}`}
+            variant="sheet"
+            open={Boolean(detailCtx)}
+            reservation={detailCtx.reservation}
+            property={detailCtx.property}
+            onClose={() => setDetailCtx(null)}
+            onChanged={async (msg) => {
+              if (msg) showToast(msg);
+              await refreshAll();
             }}
-            onCancelMoveMode={() => setMoveContext(null)}
+            onStartMove={handleStartMove}
           />
-        ) : (
-          <MonthlyCalendar
-            year={monthYear}
-            month={monthNum}
-            properties={properties}
-            selectedPropertyId={monthlyPropertyId}
-            reservations={reservations}
-            onSelectProperty={setMonthlyPropertyId}
-            onShiftMonth={(delta) => {
-              const next = addMonths(monthYear, monthNum, delta);
-              setMonthYear(next.year);
-              setMonthNum(next.month);
-            }}
-            onTapEmptyDay={(prop, day) => setCreateCtx({ property: prop, checkIn: day, key: Date.now() })}
-            onTapReservation={(res, prop) => setDetailCtx({ reservation: res, property: prop })}
-          />
-        )}
-      </main>
+        </div>
+      )}
 
       {/* Toast */}
       {toast && !undoState && (
@@ -369,15 +561,16 @@ export function OperatorWorkspace() {
 
       {/* 10-second Undo Bar after Move */}
       {undoState && (
-        <div className="fixed bottom-4 left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:min-w-[360px] z-40 flex items-center justify-between gap-3 rounded-md bg-[#1c1917] text-white px-3.5 py-2.5">
+        <div className="fixed bottom-4 left-3 right-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:min-w-[380px] z-40 flex items-center justify-between gap-3 rounded-md bg-[#1c1917] text-white px-3.5 py-2.5">
           <div className="text-xs leading-snug min-w-0 truncate">
-            <strong>{shortGuestName(undoState.guestName)}</strong> → {undoState.targetPropertyName}
+            <strong>{shortGuestName(undoState.guestName)}</strong>: {undoState.previousPropertyName} →{" "}
+            <strong>{undoState.targetPropertyName}</strong>
           </div>
           <button
             type="button"
             disabled={moveBusy}
             onClick={handleUndoMove}
-            className="min-h-[44px] px-3 flex items-center gap-1.5 rounded-sm bg-[#fef08a] text-[#713f12] text-xs font-bold shrink-0"
+            className="min-h-[40px] px-3 flex items-center gap-1.5 rounded-sm bg-[#fef08a] text-[#713f12] text-xs font-bold shrink-0"
           >
             <Undo2 size={14} />
             <span>Geri al</span>
@@ -456,6 +649,7 @@ export function OperatorWorkspace() {
         <CreateReservationSheet
           key={createCtx.key}
           open={Boolean(createCtx)}
+          properties={rawProperties}
           property={createCtx.property}
           initialCheckIn={createCtx.checkIn}
           initialCheckOut={createCtx.checkOut}
@@ -468,27 +662,11 @@ export function OperatorWorkspace() {
         />
       )}
 
-      {/* Reservation Detail Sheet */}
-      {detailCtx && (
-        <ReservationDetailSheet
-          key={detailCtx.reservation.id}
-          open={Boolean(detailCtx)}
-          reservation={detailCtx.reservation}
-          property={detailCtx.property}
-          onClose={() => setDetailCtx(null)}
-          onChanged={async (msg) => {
-            if (msg) showToast(msg);
-            await refreshAll();
-          }}
-          onStartMove={handleStartMove}
-        />
-      )}
-
       {/* Businesses & Villas Management */}
       <ManageEntitiesSheet
         open={manageOpen}
         businesses={businesses}
-        properties={properties}
+        properties={rawProperties}
         onClose={() => setManageOpen(false)}
         onSaved={async (msg) => {
           showToast(msg);

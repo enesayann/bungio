@@ -30,6 +30,9 @@ function colorsFor(res: Reservation | null): { bg: string; text: string } {
   if (res.status === "HOLD") {
     return { bg: "bg-[#fef08a]", text: "text-[#713f12]" };
   }
+  if (res.status === "PAID_IN_FULL") {
+    return { bg: "bg-[#14532d]", text: "text-white" };
+  }
   return { bg: "bg-[#dc2626]", text: "text-white" };
 }
 

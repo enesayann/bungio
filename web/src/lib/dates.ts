@@ -136,3 +136,30 @@ export function getMonthGrid(year: number, month: number): Array<string | null> 
 export function formatWeekdayShortTr(ymd: string): string {
   return WEEKDAYS_SHORT_TR[weekdayIndex(ymd)];
 }
+
+export function isWeekend(ymd: string): boolean {
+  const wd = weekdayIndex(ymd);
+  return wd === 0 || wd === 6;
+}
+
+export function getMonthOptions(
+  centerYear: number,
+  centerMonth: number
+): Array<{ year: number; month: number; value: string; label: string }> {
+  const list: Array<{ year: number; month: number; value: string; label: string }> = [];
+  for (let delta = -3; delta <= 12; delta++) {
+    const { year, month } = addMonths(centerYear, centerMonth, delta);
+    list.push({
+      year,
+      month,
+      value: `${year}-${String(month).padStart(2, "0")}`,
+      label: formatMonthTitleTr(year, month),
+    });
+  }
+  return list;
+}
+
+export function formatMonthShortYearTr(ymd: string): string {
+  const { year, month } = parseYmd(ymd);
+  return `${MONTHS_FULL_TR[month - 1]} ${year}`;
+}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AlertCircle, ArrowRightLeft, Clock, Phone, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, Clock, Phone, Trash2, X } from "lucide-react";
 import { BottomSheet } from "@/components/BottomSheet";
 import { ApiClientError, apiRequest, useStableIdempotencyKey } from "@/lib/api";
 import { formatDateRangeTr, todayIstanbul } from "@/lib/dates";
@@ -26,6 +26,7 @@ interface ReservationDetailSheetProps {
   open: boolean;
   reservation: Reservation | null;
   property: Property | null;
+  variant?: "sheet" | "docked";
   onClose: () => void;
   onChanged: (message?: string) => Promise<void>;
   onStartMove: (reservation: Reservation) => Promise<void>;
@@ -41,6 +42,7 @@ export function ReservationDetailSheet({
   open,
   reservation,
   property,
+  variant = "sheet",
   onClose,
   onChanged,
   onStartMove,
@@ -241,18 +243,7 @@ export function ReservationDetailSheet({
     }
   }
 
-  return (
-    <BottomSheet
-      open={open && Boolean(current)}
-      title={current?.guestName ?? "Rezervasyon"}
-      subtitle={
-        current
-          ? `${property?.name ?? ""} · ${formatDateRangeTr(current.checkIn, current.checkOut)}`
-          : undefined
-      }
-      onClose={onClose}
-    >
-      {loading && !detail ? (
+  const contentBody = loading && !detail ? (
         <div className="py-8 text-center text-sm text-[#57534e]">Yükleniyor...</div>
       ) : current ? (
         <div className="space-y-4">
@@ -262,9 +253,11 @@ export function ReservationDetailSheet({
               className={`px-2 py-1 rounded-sm font-bold ${
                 current.status === "HOLD"
                   ? "bg-[#fef08a] text-[#713f12]"
-                  : current.status === "CONFIRMED" || current.status === "PAID_IN_FULL"
-                    ? "bg-[#dc2626] text-white"
-                    : "bg-[#f5f5f4] text-[#57534e]"
+                  : current.status === "PAID_IN_FULL"
+                    ? "bg-[#14532d] text-white"
+                    : current.status === "CONFIRMED"
+                      ? "bg-[#dc2626] text-white"
+                      : "bg-[#f5f5f4] text-[#57534e]"
               }`}
             >
               {statusLabelTr(current.status)}
@@ -575,7 +568,42 @@ export function ReservationDetailSheet({
             )}
           </div>
         </div>
-      ) : null}
+      ) : null;
+
+  if (!open || !current) return null;
+
+  if (variant === "docked") {
+    return (
+      <aside className="hidden lg:flex flex-col w-[390px] shrink-0 bg-white border-l border-[#d6d3d1] h-dvh sticky top-0">
+        <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-[#e7e5e4] shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-[#1c1917] leading-snug">{current.guestName}</h2>
+            <p className="text-xs text-[#57534e] mt-0.5 leading-snug">
+              {property?.name ?? ""} · {formatDateRangeTr(current.checkIn, current.checkOut)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Paneli kapat"
+            className="min-w-[40px] min-h-[40px] -mr-1.5 -my-1 flex items-center justify-center rounded-md text-[#57534e] hover:bg-[#f5f5f4]"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <div className="overflow-y-auto px-4 py-4 flex-1">{contentBody}</div>
+      </aside>
+    );
+  }
+
+  return (
+    <BottomSheet
+      open={open && Boolean(current)}
+      title={current.guestName}
+      subtitle={`${property?.name ?? ""} · ${formatDateRangeTr(current.checkIn, current.checkOut)}`}
+      onClose={onClose}
+    >
+      {contentBody}
     </BottomSheet>
   );
 }

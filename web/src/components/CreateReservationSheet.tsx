@@ -9,6 +9,7 @@ import type { BookingChannel, Property, Reservation } from "@/lib/types";
 
 interface CreateReservationSheetProps {
   open: boolean;
+  properties?: Property[];
   property: Property | null;
   initialCheckIn: string;
   initialCheckOut?: string;
@@ -26,13 +27,19 @@ const CHANNELS: Array<{ value: BookingChannel; label: string }> = [
 
 export function CreateReservationSheet({
   open,
-  property,
+  properties,
+  property: initialProperty,
   initialCheckIn,
   initialCheckOut,
   onClose,
   onCreated,
 }: CreateReservationSheetProps) {
   const today = todayIstanbul();
+  const [selectedPropertyId, setSelectedPropertyId] = useState(
+    initialProperty?.id ?? properties?.[0]?.id ?? ""
+  );
+  const property =
+    properties?.find((p) => p.id === selectedPropertyId) ?? initialProperty ?? properties?.[0] ?? null;
   const safeCheckIn = initialCheckIn >= today ? initialCheckIn : today;
   const defaultOut =
     initialCheckOut && initialCheckOut > safeCheckIn ? initialCheckOut : addDays(safeCheckIn, 2);
@@ -116,6 +123,29 @@ export function CreateReservationSheet({
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-3.5">
+        {properties && properties.length > 1 && (
+          <div>
+            <label htmlFor="res-prop" className="block text-xs font-semibold text-[#1c1917] mb-1">
+              Bungalov / Villa
+            </label>
+            <select
+              id="res-prop"
+              value={property?.id ?? ""}
+              onChange={(e) => {
+                setSelectedPropertyId(e.target.value);
+                setTotalEditedManually(false);
+              }}
+              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] bg-white px-2.5 text-sm"
+            >
+              {properties.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} — {p.businessName}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-2.5">
           <div>
             <label htmlFor="res-in" className="block text-xs font-semibold text-[#1c1917] mb-1">

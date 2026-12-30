@@ -74,6 +74,21 @@ export function channelLabelTr(channel: BookingChannel): string {
   }
 }
 
+export function channelShortTr(channel: BookingChannel): string {
+  switch (channel) {
+    case "WHATSAPP":
+      return "WA";
+    case "INSTAGRAM":
+      return "IG";
+    case "WEB":
+      return "Web";
+    case "PHONE":
+      return "Tel";
+    case "AGENCY":
+      return "Ac";
+  }
+}
+
 export function methodLabelTr(method: PaymentMethod): string {
   switch (method) {
     case "IBAN":
