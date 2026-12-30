@@ -5,7 +5,10 @@ import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import com.villagov.reservation.ReservationService.HoldOutcome;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -23,6 +27,17 @@ public class ReservationController {
 
     public ReservationController(ReservationService reservationService) {
         this.reservationService = reservationService;
+    }
+
+    @GetMapping
+    public List<ReservationResponse> list(
+            @RequestParam(required = false) UUID propertyId,
+            @RequestParam(required = false) ReservationStatus status,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "100") int limit) {
+        return reservationService.list(propertyId, status, from, to, q, limit);
     }
 
     @PostMapping("/holds")
@@ -36,5 +51,10 @@ public class ReservationController {
     @GetMapping("/{id}")
     public ReservationDetailResponse getReservation(@PathVariable UUID id) {
         return reservationService.getDetail(id);
+    }
+
+    @PostMapping("/{id}/release-hold")
+    public ReservationResponse releaseHold(@PathVariable UUID id) {
+        return reservationService.releaseHold(id);
     }
 }

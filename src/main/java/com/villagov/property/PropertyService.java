@@ -5,6 +5,7 @@ import com.villagov.property.PropertyDtos.AvailabilityResponse;
 import com.villagov.property.PropertyDtos.BookedRange;
 import com.villagov.property.PropertyDtos.CreatePropertyRequest;
 import com.villagov.property.PropertyDtos.PropertyResponse;
+import com.villagov.property.PropertyDtos.UpdatePropertyRequest;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
@@ -49,10 +50,37 @@ public class PropertyService {
                 clock.instant());
     }
 
+    public List<PropertyResponse> list(boolean activeOnly) {
+        return repository.findAll(activeOnly);
+    }
+
     public PropertyResponse getOrThrow(UUID propertyId) {
         return repository.findById(propertyId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found: " + propertyId));
+    }
+
+    @Transactional
+    public PropertyResponse update(UUID propertyId, UpdatePropertyRequest req) {
+        PropertyResponse existing = getOrThrow(propertyId);
+        String name = req.name() != null && !req.name().isBlank() ? req.name().trim() : existing.name();
+        String district = req.district() != null && !req.district().isBlank()
+                ? req.district().trim()
+                : existing.district();
+        int maxGuests = req.maxGuests() != null ? req.maxGuests() : existing.maxGuests();
+        BigDecimal rate = req.nightlyRateTry() != null
+                ? req.nightlyRateTry().setScale(2, RoundingMode.HALF_UP)
+                : existing.nightlyRateTry();
+        BigDecimal ratio = req.depositRatio() != null
+                ? req.depositRatio().setScale(2, RoundingMode.HALF_UP)
+                : existing.depositRatio();
+        boolean active = req.active() != null ? req.active() : existing.active();
+
+        PropertyResponse updated = repository.update(propertyId, name, district, maxGuests, rate, ratio, active);
+        if (active != existing.active()) {
+            cache.evictProperty(propertyId);
+        }
+        return updated;
     }
 
     public AvailabilityResponse getAvailability(UUID propertyId, LocalDate from, LocalDate to) {

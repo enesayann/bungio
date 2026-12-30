@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class PaymentIntentRepository {
@@ -78,16 +79,90 @@ public class PaymentIntentRepository {
                 .list();
     }
 
-    public List<PaymentIntentRow> findUnknownIntents(int limit) {
-        return jdbc.sql(baseSelect() + " WHERE status = 'UNKNOWN' ORDER BY updated_at ASC LIMIT :limit")
+    public boolean hasActivePendingOrUnknownIntent(UUID reservationId) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM payment_intents
+                 WHERE reservation_id = :resId
+                   AND status IN ('PENDING', 'UNKNOWN')
+                """)
+                .param("resId", reservationId)
+                .query(Integer.class)
+                .single();
+        return cnt != null && cnt > 0;
+    }
+
+    public boolean hasActiveIntentOfKind(UUID reservationId, PaymentKind kind) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM payment_intents
+                 WHERE reservation_id = :resId
+                   AND kind = :kind
+                   AND status IN ('PENDING', 'UNKNOWN', 'SUCCEEDED')
+                """)
+                .param("resId", reservationId)
+                .param("kind", kind.name())
+                .query(Integer.class)
+                .single();
+        return cnt != null && cnt > 0;
+    }
+
+    /**
+     * Atomically claims due UNKNOWN payment/refund intents with a lease so concurrent worker instances
+     * never poll or settle the same intent simultaneously.
+     */
+    @Transactional
+    public List<PaymentIntentRow> claimUnknownIntents(Instant now, Instant leaseUntil, int limit) {
+        return jdbc.sql("""
+                WITH due AS (
+                    SELECT id
+                      FROM payment_intents
+                     WHERE status = 'UNKNOWN'
+                       AND (locked_until IS NULL OR locked_until <= :now)
+                     ORDER BY updated_at ASC
+                     LIMIT :limit
+                       FOR UPDATE SKIP LOCKED
+                )
+                UPDATE payment_intents pi
+                   SET locked_until = :leaseUntil
+                  FROM due
+                 WHERE pi.id = due.id
+                RETURNING pi.id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
+                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
+                """)
+                .param("now", Timestamp.from(now))
+                .param("leaseUntil", Timestamp.from(leaseUntil))
                 .param("limit", limit)
                 .query(this::mapRow)
                 .list();
     }
 
-    public List<PaymentIntentRow> findPendingRefunds(int limit) {
-        return jdbc.sql(baseSelect()
-                        + " WHERE kind = 'REFUND' AND status = 'PENDING' ORDER BY created_at ASC LIMIT :limit")
+    /**
+     * Atomically claims due PENDING bank refunds with a lease so concurrent worker instances
+     * never issue duplicate refund calls to the bank gateway.
+     */
+    @Transactional
+    public List<PaymentIntentRow> claimPendingRefunds(Instant now, Instant leaseUntil, int limit) {
+        return jdbc.sql("""
+                WITH due AS (
+                    SELECT id
+                      FROM payment_intents
+                     WHERE kind = 'REFUND'
+                       AND status = 'PENDING'
+                       AND (locked_until IS NULL OR locked_until <= :now)
+                     ORDER BY created_at ASC
+                     LIMIT :limit
+                       FOR UPDATE SKIP LOCKED
+                )
+                UPDATE payment_intents pi
+                   SET locked_until = :leaseUntil
+                  FROM due
+                 WHERE pi.id = due.id
+                RETURNING pi.id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
+                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
+                """)
+                .param("now", Timestamp.from(now))
+                .param("leaseUntil", Timestamp.from(leaseUntil))
                 .param("limit", limit)
                 .query(this::mapRow)
                 .list();
@@ -105,6 +180,7 @@ public class PaymentIntentRepository {
                    SET status = :newStatus,
                        settled_at = COALESCE(:settledAt, settled_at),
                        failure_reason = :reason,
+                       locked_until = NULL,
                        version = version + 1,
                        updated_at = :now
                  WHERE id = :id AND status = :expectedStatus

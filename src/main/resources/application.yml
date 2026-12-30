@@ -37,6 +37,8 @@ villagov:
   idempotency-stale-seconds: 60
   idempotency-ttl-hours: 24
   availability-cache-ttl-seconds: 60
+  cors:
+    allowed-origins: ${VILLAGOV_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
   rate-limit:
     enabled: ${VILLAGOV_RATE_LIMIT_ENABLED:true}
     requests-per-minute: ${VILLAGOV_RATE_LIMIT_RPM:120}

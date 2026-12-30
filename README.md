@@ -55,17 +55,26 @@ docker run --rm --network villagov_default \
 
 ## API Overview (`/api/v1`)
 
+CORS is pre-configured for local web/mobile frontend development (`http://localhost:3000`, `http://localhost:5173`, override via `VILLAGOV_CORS_ALLOWED_ORIGINS`).
+
 | Method | Endpoint | Description |
 |---|---|---|
+| `GET` | `/properties?activeOnly=` | List all villa and bungalow properties |
 | `POST` | `/properties` | Create a villa or bungalow property |
-| `GET` | `/properties/{id}/availability?from=&to=` | Query availability calendar (Redis cached) |
+| `GET` | `/properties/{id}` | Retrieve a single property by ID |
+| `PATCH` | `/properties/{id}` | Update property name, district, capacity, rate, deposit ratio, or active state |
+| `GET` | `/properties/{id}/availability?from=&to=` | Query availability calendar (Redis cached with O(1) version invalidation) |
+| `GET` | `/reservations?propertyId=&status=&from=&to=&q=` | Filter and search reservations by property, status, stay window, or guest |
 | `POST` | `/reservations/holds` | Create a timed `HOLD` (`Idempotency-Key` required) |
 | `GET` | `/reservations/{id}` | Retrieve reservation and payment intent history |
+| `POST` | `/reservations/{id}/release-hold` | Manually expire an unpaid `HOLD` when no payment is in flight |
 | `POST` | `/reservations/{id}/payments` | Settle `DEPOSIT` or `REMAINDER` (`Idempotency-Key` required, optional `X-Mock-Bank-Mode`) |
-| `POST` | `/reservations/{id}/cancel` | Cancel before check-in (7-day `Europe/Istanbul` rule) and queue refund (`Idempotency-Key` required) |
+| `POST` | `/reservations/{id}/cancel` | Cancel before check-in (7-day `Europe/Istanbul` rule, channel-split refunds) (`Idempotency-Key` required) |
+| `GET` | `/reconciliation/runs?limit=` | List end-of-day reconciliation run summaries |
 | `POST` | `/reconciliation/runs` | Run end-of-day reconciliation (`application/json` or `text/csv`) |
 | `GET` | `/reconciliation/runs/{runId}` | Fetch reconciliation summary and mismatch details |
 | `GET` | `/ledger/trial-balance` | Inspect per-account totals and verify global balance |
+| `GET` | `/ledger/entries?limit=` | Inspect recent double-entry journal postings and lines |
 
 ## Docs
 

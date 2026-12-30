@@ -57,17 +57,47 @@ public class PropertyRepository {
                  WHERE id = :id
                 """)
                 .param("id", id)
-                .query((rs, rowNum) -> new PropertyResponse(
-                        rs.getObject("id", UUID.class),
-                        rs.getString("code"),
-                        rs.getString("name"),
-                        rs.getString("district"),
-                        rs.getInt("max_guests"),
-                        rs.getBigDecimal("nightly_rate_try"),
-                        rs.getBigDecimal("deposit_ratio"),
-                        rs.getBoolean("active"),
-                        rs.getTimestamp("created_at").toInstant()))
+                .query(this::mapProperty)
                 .optional();
+    }
+
+    public List<PropertyResponse> findAll(boolean activeOnly) {
+        String sql = """
+                SELECT id, code, name, district, max_guests, nightly_rate_try, deposit_ratio, active, created_at
+                  FROM properties
+                """
+                + (activeOnly ? " WHERE active = TRUE" : "")
+                + " ORDER BY created_at DESC";
+        return jdbc.sql(sql).query(this::mapProperty).list();
+    }
+
+    public PropertyResponse update(
+            UUID id,
+            String name,
+            String district,
+            int maxGuests,
+            BigDecimal nightlyRateTry,
+            BigDecimal depositRatio,
+            boolean active) {
+        jdbc.sql("""
+                UPDATE properties
+                   SET name = :name,
+                       district = :district,
+                       max_guests = :maxGuests,
+                       nightly_rate_try = :rate,
+                       deposit_ratio = :ratio,
+                       active = :active
+                 WHERE id = :id
+                """)
+                .param("name", name)
+                .param("district", district)
+                .param("maxGuests", maxGuests)
+                .param("rate", nightlyRateTry)
+                .param("ratio", depositRatio)
+                .param("active", active)
+                .param("id", id)
+                .update();
+        return findById(id).orElseThrow();
     }
 
     public List<BookedRange> findActiveRanges(UUID propertyId, LocalDate from, LocalDate to) {
@@ -89,5 +119,18 @@ public class PropertyRepository {
                         rs.getDate("check_out").toLocalDate(),
                         rs.getString("status")))
                 .list();
+    }
+
+    private PropertyResponse mapProperty(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new PropertyResponse(
+                rs.getObject("id", UUID.class),
+                rs.getString("code"),
+                rs.getString("name"),
+                rs.getString("district"),
+                rs.getInt("max_guests"),
+                rs.getBigDecimal("nightly_rate_try"),
+                rs.getBigDecimal("deposit_ratio"),
+                rs.getBoolean("active"),
+                rs.getTimestamp("created_at").toInstant());
     }
 }

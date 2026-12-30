@@ -7,7 +7,9 @@ import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -103,6 +105,52 @@ public class ReservationRepository {
                 .param("id", id)
                 .query(this::mapRow)
                 .optional();
+    }
+
+    public List<ReservationResponse> search(
+            UUID propertyId,
+            ReservationStatus status,
+            LocalDate from,
+            LocalDate to,
+            String queryText,
+            int limit) {
+        StringBuilder sql = new StringBuilder(baseSelect()).append(" WHERE 1=1");
+        Map<String, Object> params = new HashMap<>();
+
+        if (propertyId != null) {
+            sql.append(" AND property_id = :propertyId");
+            params.put("propertyId", propertyId);
+        }
+        if (status != null) {
+            sql.append(" AND status = :status");
+            params.put("status", status.name());
+        }
+        if (from != null && to != null && to.isAfter(from)) {
+            sql.append(" AND stay_period && daterange(:fromDate, :toDate, '[)')");
+            params.put("fromDate", Date.valueOf(from));
+            params.put("toDate", Date.valueOf(to));
+        } else {
+            if (from != null) {
+                sql.append(" AND upper(stay_period) > :fromDate");
+                params.put("fromDate", Date.valueOf(from));
+            }
+            if (to != null) {
+                sql.append(" AND lower(stay_period) < :toDate");
+                params.put("toDate", Date.valueOf(to));
+            }
+        }
+        if (queryText != null && !queryText.isBlank()) {
+            sql.append(" AND (LOWER(guest_name) LIKE :q OR LOWER(guest_phone) LIKE :q)");
+            params.put("q", "%" + queryText.trim().toLowerCase() + "%");
+        }
+        sql.append(" ORDER BY created_at DESC LIMIT :limit");
+        params.put("limit", Math.max(1, Math.min(limit, 500)));
+
+        var spec = jdbc.sql(sql.toString());
+        for (Map.Entry<String, Object> entry : params.entrySet()) {
+            spec = spec.param(entry.getKey(), entry.getValue());
+        }
+        return spec.query(this::mapRow).list();
     }
 
     public int updateStatus(UUID id, ReservationStatus expectedStatus, ReservationStatus newStatus, Instant now) {

@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -32,6 +33,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class CancelService {
 
     private static final String SCOPE_CANCEL = "CANCEL_RESERVATION";
+
+    private record RefundLeg(PaymentMethod method, BigDecimal amountTry) {}
 
     private final ReservationRepository reservationRepo;
     private final PaymentIntentRepository intentRepo;
@@ -73,9 +76,11 @@ public class CancelService {
         }
 
         try {
-            CancelReservationResponse response = txTemplate.execute(status -> executeCancel(reservationId));
-            idempotencyService.complete(SCOPE_CANCEL, idempotencyKey, HttpStatus.OK.value(), response);
-            return response;
+            return txTemplate.execute(status -> {
+                CancelReservationResponse response = executeCancel(reservationId);
+                idempotencyService.completeInCurrentTx(SCOPE_CANCEL, idempotencyKey, HttpStatus.OK.value(), response);
+                return response;
+            });
         } catch (RuntimeException ex) {
             idempotencyService.release(SCOPE_CANCEL, idempotencyKey);
             throw ex;
@@ -94,6 +99,13 @@ public class CancelService {
                     "Only CONFIRMED or PAID_IN_FULL reservations can be cancelled, current: " + res.status());
         }
 
+        if (intentRepo.hasActivePendingOrUnknownIntent(res.id())) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_IN_FLIGHT",
+                    "Cannot cancel while a payment or refund is PENDING or UNKNOWN; wait for bank resolution.");
+        }
+
         LocalDate todayIstanbul = LocalDate.ofInstant(clock.instant(), businessZoneId);
         long daysBefore = ChronoUnit.DAYS.between(todayIstanbul, res.checkIn());
         if (daysBefore <= 0) {
@@ -105,14 +117,25 @@ public class CancelService {
 
         Instant now = clock.instant();
         ReservationStatus priorStatus = res.status();
-        reservationRepo.updateStatus(res.id(), priorStatus, ReservationStatus.CANCELLED, now);
+        int updated = reservationRepo.updateStatus(res.id(), priorStatus, ReservationStatus.CANCELLED, now);
+        if (updated != 1) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "RESERVATION_STATE_CHANGED",
+                    "Reservation state changed concurrently during cancellation.");
+        }
 
-        // Determine refund method from succeeded deposit payment
-        PaymentMethod refundMethod = intentRepo.findByReservationId(res.id()).stream()
+        List<PaymentIntentRow> history = intentRepo.findByReservationId(res.id());
+        PaymentMethod depositMethod = history.stream()
                 .filter(p -> p.kind() == PaymentKind.DEPOSIT && p.status() == PaymentStatus.SUCCEEDED)
                 .map(PaymentIntentRow::method)
                 .findFirst()
                 .orElse(PaymentMethod.IBAN);
+        PaymentMethod remainderMethod = history.stream()
+                .filter(p -> p.kind() == PaymentKind.REMAINDER && p.status() == PaymentStatus.SUCCEEDED)
+                .map(PaymentIntentRow::method)
+                .findFirst()
+                .orElse(depositMethod);
 
         BigDecimal retainedFee = daysBefore >= 7
                 ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
@@ -152,48 +175,59 @@ public class CancelService {
             }
         }
 
-        UUID refundIntentId = null;
-        String refundStatus = "NONE";
-        if (refundAmount.compareTo(BigDecimal.ZERO) > 0) {
-            refundIntentId = UUID.randomUUID();
-            if (!refundMethod.isBankChannel()) {
-                // Cash refund settles immediately on CASH_ON_HAND
+        List<RefundLeg> legs = buildRefundLegs(res, priorStatus, depositMethod, remainderMethod, retainedFee, refundAmount);
+
+        LedgerAccountCode sourceAccount = priorStatus == ReservationStatus.PAID_IN_FULL
+                ? LedgerAccountCode.BOOKING_REVENUE
+                : LedgerAccountCode.DEPOSIT_LIABILITY;
+
+        UUID primaryRefundIntentId = null;
+        boolean hasPendingBankRefund = false;
+        boolean hasAnyRefund = false;
+
+        for (RefundLeg leg : legs) {
+            hasAnyRefund = true;
+            UUID legIntentId = UUID.randomUUID();
+            if (!leg.method().isBankChannel()) {
                 intentRepo.insert(
-                        refundIntentId,
+                        legIntentId,
                         res.id(),
                         PaymentKind.REFUND,
-                        refundAmount,
+                        leg.amountTry(),
                         PaymentMethod.CASH,
                         null,
                         PaymentStatus.SUCCEEDED,
                         now,
                         now);
-                LedgerAccountCode sourceAccount = priorStatus == ReservationStatus.PAID_IN_FULL
-                        ? LedgerAccountCode.BOOKING_REVENUE
-                        : LedgerAccountCode.DEPOSIT_LIABILITY;
                 ledgerService.postEntry(
                         "REFUND_SETTLEMENT",
-                        refundIntentId,
+                        legIntentId,
                         "Cash refund settled for cancelled reservation " + res.id(),
                         List.of(
-                                PostingLine.debit(sourceAccount, refundAmount),
-                                PostingLine.credit(LedgerAccountCode.CASH_ON_HAND, refundAmount)));
-                refundStatus = PaymentStatus.SUCCEEDED.name();
+                                PostingLine.debit(sourceAccount, leg.amountTry()),
+                                PostingLine.credit(LedgerAccountCode.CASH_ON_HAND, leg.amountTry())));
+                if (primaryRefundIntentId == null) {
+                    primaryRefundIntentId = legIntentId;
+                }
             } else {
-                // Bank refund queued for PaymentAndRefundWorker
                 intentRepo.insert(
-                        refundIntentId,
+                        legIntentId,
                         res.id(),
                         PaymentKind.REFUND,
-                        refundAmount,
-                        refundMethod,
-                        "VG-RF-" + refundIntentId,
+                        leg.amountTry(),
+                        leg.method(),
+                        "VG-RF-" + legIntentId,
                         PaymentStatus.PENDING,
                         null,
                         now);
-                refundStatus = PaymentStatus.PENDING.name();
+                hasPendingBankRefund = true;
+                primaryRefundIntentId = legIntentId;
             }
         }
+
+        String refundStatus = !hasAnyRefund
+                ? "NONE"
+                : (hasPendingBankRefund ? PaymentStatus.PENDING.name() : PaymentStatus.SUCCEEDED.name());
 
         outboxService.enqueue(
                 "RESERVATION",
@@ -204,7 +238,7 @@ public class CancelService {
                         "daysBeforeCheckIn", daysBefore,
                         "refundAmountTry", refundAmount.toPlainString(),
                         "retainedFeeTry", retainedFee.toPlainString(),
-                        "refundIntentId", refundIntentId != null ? refundIntentId.toString() : ""));
+                        "refundIntentId", primaryRefundIntentId != null ? primaryRefundIntentId.toString() : ""));
 
         availabilityCache.evictProperty(res.propertyId());
 
@@ -214,7 +248,42 @@ public class CancelService {
                 daysBefore,
                 refundAmount,
                 retainedFee,
-                refundIntentId,
+                primaryRefundIntentId,
                 refundStatus);
+    }
+
+    /**
+     * Ensures refunds return through the exact payment channels originally collected
+     * so mixed bookings (e.g., CASH deposit + IBAN remainder) never drive CASH_ON_HAND or BANK_CLEARING negative.
+     */
+    private List<RefundLeg> buildRefundLegs(
+            ReservationResponse res,
+            ReservationStatus priorStatus,
+            PaymentMethod depositMethod,
+            PaymentMethod remainderMethod,
+            BigDecimal retainedFee,
+            BigDecimal totalRefundAmount) {
+        if (totalRefundAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return List.of();
+        }
+        if (priorStatus != ReservationStatus.PAID_IN_FULL || depositMethod == remainderMethod) {
+            return List.of(new RefundLeg(depositMethod, totalRefundAmount));
+        }
+
+        List<RefundLeg> legs = new ArrayList<>(2);
+        BigDecimal remainderPaid = res.totalAmountTry()
+                .subtract(res.depositAmountTry())
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal depositRefund = res.depositAmountTry()
+                .subtract(retainedFee)
+                .setScale(2, RoundingMode.HALF_UP);
+
+        if (depositRefund.compareTo(BigDecimal.ZERO) > 0) {
+            legs.add(new RefundLeg(depositMethod, depositRefund));
+        }
+        if (remainderPaid.compareTo(BigDecimal.ZERO) > 0) {
+            legs.add(new RefundLeg(remainderMethod, remainderPaid));
+        }
+        return legs;
     }
 }

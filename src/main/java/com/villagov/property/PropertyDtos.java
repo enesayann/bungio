@@ -25,6 +25,14 @@ public final class PropertyDtos {
             @NotNull @DecimalMin("100.00") BigDecimal nightlyRateTry,
             @DecimalMin("0.05") @DecimalMax("1.00") BigDecimal depositRatio) {}
 
+    public record UpdatePropertyRequest(
+            @Size(min = 1, max = 120) String name,
+            @Size(min = 1, max = 64) String district,
+            @Min(1) @Max(30) Integer maxGuests,
+            @DecimalMin("100.00") BigDecimal nightlyRateTry,
+            @DecimalMin("0.05") @DecimalMax("1.00") BigDecimal depositRatio,
+            Boolean active) {}
+
     public record PropertyResponse(
             UUID id,
             String code,

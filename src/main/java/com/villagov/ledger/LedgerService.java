@@ -1,6 +1,8 @@
 package com.villagov.ledger;
 
 import com.villagov.ledger.LedgerDtos.AccountBalance;
+import com.villagov.ledger.LedgerDtos.JournalEntryResponse;
+import com.villagov.ledger.LedgerDtos.JournalLineView;
 import com.villagov.ledger.LedgerDtos.PostingLine;
 import com.villagov.ledger.LedgerDtos.TrialBalanceResponse;
 import java.math.BigDecimal;
@@ -8,6 +10,8 @@ import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -97,6 +101,21 @@ public class LedgerService {
         return entryId;
     }
 
+    public boolean hasRemainderRevenuePosted(UUID reservationId) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM payment_intents pi
+                  JOIN ledger_entries le
+                    ON le.reference_type = 'REMAINDER_PAYMENT'
+                   AND le.reference_id = pi.id
+                 WHERE pi.reservation_id = :resId
+                """)
+                .param("resId", reservationId)
+                .query(Integer.class)
+                .single();
+        return cnt != null && cnt > 0;
+    }
+
     public TrialBalanceResponse getTrialBalance() {
         List<AccountBalance> rows = jdbc.sql("""
                 SELECT a.code,
@@ -135,6 +154,57 @@ public class LedgerService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(2, RoundingMode.HALF_UP);
         return new TrialBalanceResponse(sumDebit, sumCredit, sumDebit.compareTo(sumCredit) == 0, rows);
+    }
+
+    public List<JournalEntryResponse> listRecentEntries(int limit) {
+        int clamped = Math.max(1, Math.min(limit, 200));
+        Map<UUID, JournalEntryResponse> byId = new LinkedHashMap<>();
+        jdbc.sql("""
+                WITH recent AS (
+                    SELECT id, reference_type, reference_id, description, created_at
+                      FROM ledger_entries
+                     ORDER BY created_at DESC
+                     LIMIT :limit
+                )
+                SELECT r.id AS entry_id,
+                       r.reference_type,
+                       r.reference_id,
+                       r.description,
+                       r.created_at,
+                       a.code AS account_code,
+                       a.name AS account_name,
+                       l.debit_try,
+                       l.credit_try
+                  FROM recent r
+                  JOIN ledger_lines l ON l.entry_id = r.id
+                  JOIN ledger_accounts a ON a.id = l.account_id
+                 ORDER BY r.created_at DESC, r.id, l.debit_try DESC, a.code ASC
+                """)
+                .param("limit", clamped)
+                .query((rs, rowNum) -> {
+                    UUID entryId = rs.getObject("entry_id", UUID.class);
+                    JournalEntryResponse entry = byId.computeIfAbsent(entryId, k -> {
+                        try {
+                            return new JournalEntryResponse(
+                                    entryId,
+                                    rs.getString("reference_type"),
+                                    rs.getObject("reference_id", UUID.class),
+                                    rs.getString("description"),
+                                    rs.getTimestamp("created_at").toInstant(),
+                                    new ArrayList<>());
+                        } catch (java.sql.SQLException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    });
+                    entry.lines().add(new JournalLineView(
+                            rs.getString("account_code"),
+                            rs.getString("account_name"),
+                            rs.getBigDecimal("debit_try").setScale(2, RoundingMode.HALF_UP),
+                            rs.getBigDecimal("credit_try").setScale(2, RoundingMode.HALF_UP)));
+                    return null;
+                })
+                .list();
+        return List.copyOf(byId.values());
     }
 
     private Map<String, UUID> loadAccountIds() {

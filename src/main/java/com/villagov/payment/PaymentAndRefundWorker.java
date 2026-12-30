@@ -22,8 +22,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Background worker that:
- * 1. Polls Mock Bank for UNKNOWN payment/refund intents and settles or fails them without double-charging.
- * 2. Executes queued PENDING bank refunds and posts balanced ledger reversals upon settlement.
+ * 1. Claims and polls Mock Bank for UNKNOWN payment/refund intents via FOR UPDATE SKIP LOCKED leases.
+ * 2. Claims and executes queued PENDING bank refunds and posts balanced ledger reversals upon settlement.
  */
 @Component
 public class PaymentAndRefundWorker {
@@ -38,6 +38,7 @@ public class PaymentAndRefundWorker {
     private final TransactionTemplate txTemplate;
     private final Clock clock;
     private final boolean workersEnabled;
+    private final long leaseSeconds;
 
     public PaymentAndRefundWorker(
             PaymentIntentRepository intentRepo,
@@ -49,7 +50,8 @@ public class PaymentAndRefundWorker {
             AvailabilityCacheService availabilityCache,
             TransactionTemplate txTemplate,
             Clock clock,
-            @Value("${villagov.workers.enabled:true}") boolean workersEnabled) {
+            @Value("${villagov.workers.enabled:true}") boolean workersEnabled,
+            @Value("${villagov.outbox.lease-seconds:30}") long leaseSeconds) {
         this.intentRepo = intentRepo;
         this.reservationRepo = reservationRepo;
         this.paymentService = paymentService;
@@ -60,6 +62,7 @@ public class PaymentAndRefundWorker {
         this.txTemplate = txTemplate;
         this.clock = clock;
         this.workersEnabled = workersEnabled;
+        this.leaseSeconds = leaseSeconds;
     }
 
     @Scheduled(fixedDelayString = "${villagov.workers.payment-worker-interval-ms:5000}")
@@ -72,7 +75,8 @@ public class PaymentAndRefundWorker {
     }
 
     public int pollUnknownIntents(int limit) {
-        List<PaymentIntentRow> unknowns = intentRepo.findUnknownIntents(limit);
+        Instant now = clock.instant();
+        List<PaymentIntentRow> unknowns = intentRepo.claimUnknownIntents(now, now.plusSeconds(leaseSeconds), limit);
         int resolved = 0;
         for (PaymentIntentRow intent : unknowns) {
             BankTxState bankState = mockBankGateway.queryStatus(intent.providerTxId());
@@ -106,7 +110,8 @@ public class PaymentAndRefundWorker {
     }
 
     public int processPendingRefunds(int limit, MockBankMode mode) {
-        List<PaymentIntentRow> refunds = intentRepo.findPendingRefunds(limit);
+        Instant now = clock.instant();
+        List<PaymentIntentRow> refunds = intentRepo.claimPendingRefunds(now, now.plusSeconds(leaseSeconds), limit);
         int processed = 0;
         for (PaymentIntentRow refund : refunds) {
             GatewayOutcome outcome = mockBankGateway.refund(refund.providerTxId(), refund.amountTry(), mode);
@@ -139,14 +144,17 @@ public class PaymentAndRefundWorker {
             return;
         }
         Instant now = clock.instant();
-        intentRepo.transitionStatus(refund.id(), refund.status(), PaymentStatus.SUCCEEDED, now, null, now);
+        int transitioned = intentRepo.transitionStatus(
+                refund.id(), refund.status(), PaymentStatus.SUCCEEDED, now, null, now);
+        if (transitioned != 1) {
+            return;
+        }
 
-        // Determine debit account: if REMAINDER was ever SUCCEEDED on this reservation, revenue was recognized in BOOKING_REVENUE;
-        // otherwise funds are still in DEPOSIT_LIABILITY.
-        boolean remainderSettled = intentRepo.findByReservationId(refund.reservationId()).stream()
-                .anyMatch(p -> p.kind() == PaymentKind.REMAINDER && p.status() == PaymentStatus.SUCCEEDED);
+        // If REMAINDER_PAYMENT was posted on this reservation, revenue sits in BOOKING_REVENUE;
+        // otherwise funds sit in DEPOSIT_LIABILITY (including late bank receipts on EXPIRED/CANCELLED bookings).
+        boolean revenueRecognized = ledgerService.hasRemainderRevenuePosted(refund.reservationId());
 
-        LedgerAccountCode sourceAccount = remainderSettled
+        LedgerAccountCode sourceAccount = revenueRecognized
                 ? LedgerAccountCode.BOOKING_REVENUE
                 : LedgerAccountCode.DEPOSIT_LIABILITY;
 

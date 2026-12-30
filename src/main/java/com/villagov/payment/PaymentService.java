@@ -95,9 +95,12 @@ public class PaymentService {
 
         try {
             if (!req.method().isBankChannel()) {
-                // CASH: settles synchronously in a single DB transaction to CASH_ON_HAND
-                PaymentResponse response = txTemplate.execute(status -> processCashPayment(reservationId, req));
-                idempotencyService.complete(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), response);
+                // CASH: settles synchronously in a single DB transaction (including idempotency completion)
+                PaymentResponse response = txTemplate.execute(status -> {
+                    PaymentResponse resp = processCashPayment(reservationId, req);
+                    idempotencyService.completeInCurrentTx(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
+                    return resp;
+                });
                 return new PaymentOutcome(HttpStatus.OK.value(), response);
             }
 
@@ -108,19 +111,25 @@ public class PaymentService {
             GatewayOutcome gatewayOutcome = mockBankGateway.charge(
                     setup.intent().providerTxId(), setup.intent().amountTry(), mockBankMode);
 
-            // Tx 2 finalizes intent, reservation status, ledger, and outbox
-            PaymentOutcome outcome = switch (gatewayOutcome) {
+            // Tx 2 finalizes intent, reservation status, ledger, outbox, and idempotency atomically
+            return switch (gatewayOutcome) {
                 case SUCCEEDED -> {
-                    PaymentResponse resp = txTemplate.execute(
-                            status -> finalizeSuccessfulBankPayment(setup.intent().id()));
+                    PaymentResponse resp = txTemplate.execute(status -> {
+                        PaymentResponse settled = finalizeSuccessfulBankPayment(setup.intent().id());
+                        idempotencyService.completeInCurrentTx(
+                                SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), settled);
+                        return settled;
+                    });
                     availabilityCache.evictProperty(setup.propertyId());
-                    idempotencyService.complete(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
                     yield new PaymentOutcome(HttpStatus.OK.value(), resp);
                 }
                 case TIMEOUT -> {
-                    PaymentResponse resp = txTemplate.execute(
-                            status -> markBankPaymentUnknown(setup.intent().id()));
-                    idempotencyService.complete(SCOPE_PAY, idempotencyKey, HttpStatus.ACCEPTED.value(), resp);
+                    PaymentResponse resp = txTemplate.execute(status -> {
+                        PaymentResponse unknown = markBankPaymentUnknown(setup.intent().id());
+                        idempotencyService.completeInCurrentTx(
+                                SCOPE_PAY, idempotencyKey, HttpStatus.ACCEPTED.value(), unknown);
+                        return unknown;
+                    });
                     yield new PaymentOutcome(HttpStatus.ACCEPTED.value(), resp);
                 }
                 case DECLINED -> {
@@ -138,7 +147,6 @@ public class PaymentService {
                             "Payment was declined by bank gateway.");
                 }
             };
-            return outcome;
         } catch (RuntimeException ex) {
             idempotencyService.release(SCOPE_PAY, idempotencyKey);
             throw ex;
@@ -151,6 +159,7 @@ public class PaymentService {
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
         BigDecimal expectedAmount = validateAndResolveAmount(res, req, now);
+        ensureNoActiveIntentOfKind(reservationId, req.kind());
 
         UUID intentId = UUID.randomUUID();
         PaymentIntentRow intent = intentRepo.insert(
@@ -185,6 +194,7 @@ public class PaymentService {
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
         BigDecimal expectedAmount = validateAndResolveAmount(res, req, now);
+        ensureNoActiveIntentOfKind(reservationId, req.kind());
 
         UUID intentId = UUID.randomUUID();
         String providerTxId = "VG-" + intentId;
@@ -199,6 +209,15 @@ public class PaymentService {
                 null,
                 now);
         return new PendingSetup(intent, res.propertyId(), res);
+    }
+
+    private void ensureNoActiveIntentOfKind(UUID reservationId, PaymentKind kind) {
+        if (intentRepo.hasActiveIntentOfKind(reservationId, kind)) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_ALREADY_ACTIVE",
+                    "An active or settled " + kind + " payment already exists for reservation " + reservationId);
+        }
     }
 
     private BigDecimal validateAndResolveAmount(
@@ -271,14 +290,22 @@ public class PaymentService {
                     "Payment already settled.");
         }
 
-        intentRepo.transitionStatus(intent.id(), intent.status(), PaymentStatus.SUCCEEDED, now, null, now);
+        int transitioned = intentRepo.transitionStatus(
+                intent.id(), intent.status(), PaymentStatus.SUCCEEDED, now, null, now);
+        if (transitioned != 1) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_STATE_CHANGED",
+                    "Payment intent status changed concurrently: " + intent.id());
+        }
 
-        // Edge case: late bank debit resolved AFTER reservation already EXPIRED (terminal EXPIRED rule)
-        if (intent.kind() == PaymentKind.DEPOSIT && res.status() == ReservationStatus.EXPIRED) {
+        // Terminal-state defense: late bank debit resolved AFTER reservation already EXPIRED or CANCELLED
+        if ((intent.kind() == PaymentKind.DEPOSIT || intent.kind() == PaymentKind.REMAINDER)
+                && (res.status() == ReservationStatus.EXPIRED || res.status() == ReservationStatus.CANCELLED)) {
             ledgerService.postEntry(
                     "LATE_DEPOSIT_RECEIPT",
                     intent.id(),
-                    "Late bank debit received for expired reservation " + res.id(),
+                    "Late bank debit received for " + res.status() + " reservation " + res.id(),
                     List.of(
                             PostingLine.debit(LedgerAccountCode.BANK_CLEARING, intent.amountTry()),
                             PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, intent.amountTry())));
@@ -310,7 +337,7 @@ public class PaymentService {
                     intent.amountTry(),
                     intent.providerTxId(),
                     PaymentStatus.SUCCEEDED,
-                    ReservationStatus.EXPIRED.name(),
+                    res.status().name(),
                     now,
                     "Late debit recorded in ledger; automatic refund queued.");
         }

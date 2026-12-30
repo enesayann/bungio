@@ -33,6 +33,17 @@ public final class ReconciliationDtos {
             BigDecimal ledgerAmountTry,
             Map<String, Object> details) {}
 
+    public record ReconciliationRunSummary(
+            UUID runId,
+            LocalDate businessDate,
+            String sourceFileHash,
+            int totalBankRecords,
+            int totalLedgerRecords,
+            int matchedCount,
+            int mismatchCount,
+            long durationMs,
+            Instant createdAt) {}
+
     public record ReconciliationRunResponse(
             UUID runId,
             LocalDate businessDate,

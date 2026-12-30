@@ -3,7 +3,6 @@ package com.villagov.idempotency;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.villagov.common.ApiException;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
@@ -22,8 +21,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Stripe-style idempotency guard backed by PostgreSQL UNIQUE (scope, idempotency_key).
- * Guarantees at-most-once execution per key, rejects payload mismatches with 409,
- * and fails fast with 409 + Retry-After when an identical request is currently IN_PROGRESS.
+ * Guarantees at-most-once execution per active key, rejects payload mismatches with 409,
+ * fails fast with 409 + Retry-After when an identical request is currently IN_PROGRESS,
+ * and allows atomic completion within the caller's business transaction.
  */
 @Service
 public class IdempotencyService {
@@ -45,7 +45,8 @@ public class IdempotencyService {
             String status,
             Integer httpStatus,
             String responseBody,
-            Instant updatedAt) {}
+            Instant updatedAt,
+            Instant expiresAt) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper objectMapper;
@@ -107,7 +108,7 @@ public class IdempotencyService {
         }
 
         ExistingRow existing = jdbc.sql("""
-                SELECT request_hash, status, http_status, response_body::text, updated_at
+                SELECT request_hash, status, http_status, response_body::text, updated_at, expires_at
                   FROM idempotency_keys
                  WHERE scope = :scope AND idempotency_key = :key
                    FOR UPDATE
@@ -119,8 +120,31 @@ public class IdempotencyService {
                         rs.getString("status"),
                         (Integer) rs.getObject("http_status"),
                         rs.getString("response_body"),
-                        rs.getTimestamp("updated_at").toInstant()))
+                        rs.getTimestamp("updated_at").toInstant(),
+                        rs.getTimestamp("expires_at").toInstant()))
                 .single();
+
+        // Expired idempotency record (> ttlHours): reset and treat as fresh key
+        if (!existing.expiresAt().isAfter(now)) {
+            jdbc.sql("""
+                    UPDATE idempotency_keys
+                       SET request_hash = :hash,
+                           status = 'IN_PROGRESS',
+                           http_status = NULL,
+                           response_body = NULL,
+                           created_at = :now,
+                           updated_at = :now,
+                           expires_at = :expiresAt
+                     WHERE scope = :scope AND idempotency_key = :key
+                    """)
+                    .param("hash", requestHash)
+                    .param("now", Timestamp.from(now))
+                    .param("expiresAt", Timestamp.from(expiresAt))
+                    .param("scope", scope)
+                    .param("key", key)
+                    .update();
+            return AcquireResult.acquired();
+        }
 
         if (!existing.requestHash().equals(requestHash)) {
             throw new ApiException(
@@ -157,8 +181,21 @@ public class IdempotencyService {
                 1);
     }
 
+    /**
+     * Marks the key COMPLETED inside the caller's active business transaction so the domain mutation
+     * and the cached idempotent response commit atomically with zero crash-duplication window.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void completeInCurrentTx(String scope, String key, int httpStatus, Object responseBody) {
+        updateCompleted(scope, key, httpStatus, responseBody);
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void complete(String scope, String key, int httpStatus, Object responseBody) {
+        updateCompleted(scope, key, httpStatus, responseBody);
+    }
+
+    private void updateCompleted(String scope, String key, int httpStatus, Object responseBody) {
         String json = toJson(responseBody);
         jdbc.sql("""
                 UPDATE idempotency_keys
@@ -191,6 +228,22 @@ public class IdempotencyService {
                 .update();
     }
 
+    @Transactional
+    public int purgeExpired(Instant now, int limit) {
+        return jdbc.sql("""
+                DELETE FROM idempotency_keys
+                 WHERE id IN (
+                     SELECT id FROM idempotency_keys
+                      WHERE expires_at <= :now
+                      ORDER BY expires_at ASC
+                      LIMIT :limit
+                 )
+                """)
+                .param("now", Timestamp.from(now))
+                .param("limit", limit)
+                .update();
+    }
+
     public <T> T deserialize(String json, Class<T> type) {
         try {
             return objectMapper.readValue(json, type);
@@ -220,10 +273,14 @@ public class IdempotencyService {
         return jdbc.sql("""
                 SELECT http_status, response_body::text
                   FROM idempotency_keys
-                 WHERE scope = :scope AND idempotency_key = :key AND status = 'COMPLETED'
+                 WHERE scope = :scope
+                   AND idempotency_key = :key
+                   AND status = 'COMPLETED'
+                   AND expires_at > :now
                 """)
                 .param("scope", scope)
                 .param("key", key)
+                .param("now", Timestamp.from(clock.instant()))
                 .query((rs, rowNum) -> new CachedResponse(rs.getInt("http_status"), rs.getString("response_body")))
                 .optional();
     }

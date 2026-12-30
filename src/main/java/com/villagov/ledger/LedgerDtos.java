@@ -1,7 +1,9 @@
 package com.villagov.ledger;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 public final class LedgerDtos {
 
@@ -30,4 +32,18 @@ public final class LedgerDtos {
             BigDecimal totalCreditsTry,
             boolean balanced,
             List<AccountBalance> accounts) {}
+
+    public record JournalLineView(
+            String accountCode,
+            String accountName,
+            BigDecimal debitTry,
+            BigDecimal creditTry) {}
+
+    public record JournalEntryResponse(
+            UUID id,
+            String referenceType,
+            UUID referenceId,
+            String description,
+            Instant createdAt,
+            List<JournalLineView> lines) {}
 }

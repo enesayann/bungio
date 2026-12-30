@@ -6,6 +6,7 @@ import com.villagov.common.ApiException;
 import com.villagov.reconciliation.ReconciliationDtos.BankStatementItem;
 import com.villagov.reconciliation.ReconciliationDtos.MismatchDetail;
 import com.villagov.reconciliation.ReconciliationDtos.ReconciliationRunResponse;
+import com.villagov.reconciliation.ReconciliationDtos.ReconciliationRunSummary;
 import com.villagov.reconciliation.ReconciliationDtos.RunReconciliationRequest;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,13 +48,19 @@ public class ReconciliationService {
             String expectedTxType) {}
 
     private final JdbcClient jdbc;
+    private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final ZoneId businessZoneId;
 
     public ReconciliationService(
-            JdbcClient jdbc, ObjectMapper objectMapper, Clock clock, ZoneId businessZoneId) {
+            JdbcClient jdbc,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            Clock clock,
+            ZoneId businessZoneId) {
         this.jdbc = jdbc;
+        this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
@@ -59,15 +68,45 @@ public class ReconciliationService {
 
     @Transactional
     public ReconciliationRunResponse runJson(RunReconciliationRequest request) {
-        String rawSignature = serializeForHash(request.businessDate(), request.items());
-        return executeRun(request.businessDate(), request.items(), sha256(rawSignature));
+        List<BankStatementItem> normalized = validateAndNormalizeItems(request.items());
+        String rawSignature = serializeForHash(request.businessDate(), normalized);
+        return executeRun(request.businessDate(), normalized, sha256(rawSignature));
     }
 
     @Transactional
     public ReconciliationRunResponse runCsv(LocalDate businessDate, String csvContent) {
-        List<BankStatementItem> items = parseCsv(csvContent);
+        if (csvContent == null || csvContent.isBlank()) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EMPTY_CSV_STATEMENT",
+                    "CSV statement body must not be empty.");
+        }
+        List<BankStatementItem> items = validateAndNormalizeItems(parseCsv(csvContent));
         String hash = sha256(businessDate + "\n" + csvContent.trim());
         return executeRun(businessDate, items, hash);
+    }
+
+    public List<ReconciliationRunSummary> listRuns(int limit) {
+        int clamped = Math.max(1, Math.min(limit, 100));
+        return jdbc.sql("""
+                SELECT id, business_date, source_file_hash, total_bank_records, total_ledger_records,
+                       matched_count, mismatch_count, duration_ms, created_at
+                  FROM reconciliation_runs
+                 ORDER BY created_at DESC
+                 LIMIT :limit
+                """)
+                .param("limit", clamped)
+                .query((rs, rowNum) -> new ReconciliationRunSummary(
+                        rs.getObject("id", UUID.class),
+                        rs.getDate("business_date").toLocalDate(),
+                        rs.getString("source_file_hash"),
+                        rs.getInt("total_bank_records"),
+                        rs.getInt("total_ledger_records"),
+                        rs.getInt("matched_count"),
+                        rs.getInt("mismatch_count"),
+                        rs.getLong("duration_ms"),
+                        rs.getTimestamp("created_at").toInstant()))
+                .list();
     }
 
     private ReconciliationRunResponse executeRun(
@@ -122,9 +161,9 @@ public class ReconciliationService {
         int matchedCount = 0;
 
         for (BankStatementItem item : bankItems) {
-            String txId = item.providerTxId().trim();
-            BigDecimal bankAmount = item.amountTry().setScale(2, RoundingMode.HALF_UP);
-            String bankType = item.txType().trim().toUpperCase();
+            String txId = item.providerTxId();
+            BigDecimal bankAmount = item.amountTry();
+            String bankType = item.txType();
 
             if (!seenBankTxIds.add(txId)) {
                 mismatches.add(new MismatchDetail(
@@ -213,24 +252,30 @@ public class ReconciliationService {
                 .param("now", Timestamp.from(now))
                 .update();
 
-        for (MismatchDetail m : mismatches) {
-            jdbc.sql("""
+        if (!mismatches.isEmpty()) {
+            jdbcTemplate.batchUpdate(
+                    """
                     INSERT INTO reconciliation_mismatches (
                         id, run_id, mismatch_type, provider_tx_id, payment_intent_id,
                         bank_amount_try, ledger_amount_try, details
-                    ) VALUES (
-                        :id, :runId, :type, :txId, :piId, :bankAmt, :ledgerAmt, CAST(:details AS jsonb)
-                    )
-                    """)
-                    .param("id", m.id())
-                    .param("runId", runId)
-                    .param("type", m.mismatchType().name())
-                    .param("txId", m.providerTxId())
-                    .param("piId", m.paymentIntentId())
-                    .param("bankAmt", m.bankAmountTry())
-                    .param("ledgerAmt", m.ledgerAmountTry())
-                    .param("details", toJson(m.details()))
-                    .update();
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                    """,
+                    mismatches,
+                    500,
+                    (ps, m) -> {
+                        ps.setObject(1, m.id());
+                        ps.setObject(2, runId);
+                        ps.setString(3, m.mismatchType().name());
+                        ps.setString(4, m.providerTxId());
+                        if (m.paymentIntentId() != null) {
+                            ps.setObject(5, m.paymentIntentId());
+                        } else {
+                            ps.setNull(5, Types.OTHER);
+                        }
+                        ps.setBigDecimal(6, m.bankAmountTry());
+                        ps.setBigDecimal(7, m.ledgerAmountTry());
+                        ps.setString(8, toJson(m.details()));
+                    });
         }
 
         return new ReconciliationRunResponse(
@@ -299,6 +344,38 @@ public class ReconciliationService {
                 mismatches);
     }
 
+    private List<BankStatementItem> validateAndNormalizeItems(List<BankStatementItem> items) {
+        List<BankStatementItem> normalized = new ArrayList<>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            BankStatementItem item = items.get(i);
+            if (item == null || item.providerTxId() == null || item.providerTxId().isBlank()) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "INVALID_STATEMENT_ROW",
+                        "Statement row " + (i + 1) + " has a blank providerTxId.");
+            }
+            if (item.amountTry() == null || item.amountTry().compareTo(new BigDecimal("0.01")) < 0) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "INVALID_STATEMENT_ROW",
+                        "Statement row " + (i + 1) + " must have amountTry >= 0.01.");
+            }
+            String txType = item.txType() != null ? item.txType().trim().toUpperCase() : "";
+            if (!"CREDIT".equals(txType) && !"DEBIT".equals(txType)) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "INVALID_STATEMENT_ROW",
+                        "Statement row " + (i + 1) + " has invalid txType '" + item.txType()
+                                + "'. Allowed: CREDIT, DEBIT.");
+            }
+            normalized.add(new BankStatementItem(
+                    item.providerTxId().trim(),
+                    item.amountTry().setScale(2, RoundingMode.HALF_UP),
+                    txType));
+        }
+        return normalized;
+    }
+
     private List<BankStatementItem> parseCsv(String csv) {
         List<BankStatementItem> items = new ArrayList<>();
         String[] lines = csv.split("\\R");
@@ -317,10 +394,16 @@ public class ReconciliationService {
                         "INVALID_CSV_ROW",
                         "Expected CSV format: provider_tx_id,amount_try,tx_type at line " + (i + 1));
             }
-            items.add(new BankStatementItem(
-                    parts[0].trim(),
-                    new BigDecimal(parts[1].trim()),
-                    parts[2].trim().toUpperCase()));
+            BigDecimal amount;
+            try {
+                amount = new BigDecimal(parts[1].trim());
+            } catch (NumberFormatException ex) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "INVALID_CSV_ROW",
+                        "Invalid decimal amount '" + parts[1].trim() + "' at CSV line " + (i + 1));
+            }
+            items.add(new BankStatementItem(parts[0].trim(), amount, parts[2].trim().toUpperCase()));
         }
         return items;
     }
