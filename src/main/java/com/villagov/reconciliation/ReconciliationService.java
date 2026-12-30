@@ -2,6 +2,7 @@ package com.villagov.reconciliation;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
 import com.villagov.reconciliation.ReconciliationDtos.BankStatementItem;
 import com.villagov.reconciliation.ReconciliationDtos.MismatchDetail;
@@ -33,11 +34,6 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/**
- * End-of-day bank statement reconciliation engine.
- * Reconciles bank-channel (IBAN/POS) SUCCEEDED payment_intents settled within the Europe/Istanbul
- * business_date window against external bank settlement records (JSON or CSV), excluding CASH.
- */
 @Service
 public class ReconciliationService {
 
@@ -70,7 +66,7 @@ public class ReconciliationService {
     public ReconciliationRunResponse runJson(RunReconciliationRequest request) {
         List<BankStatementItem> normalized = validateAndNormalizeItems(request.items());
         String rawSignature = serializeForHash(request.businessDate(), normalized);
-        return executeRun(request.businessDate(), normalized, sha256(rawSignature));
+        return executeRun(TenantContext.requireTenantId(), request.businessDate(), normalized, sha256(rawSignature));
     }
 
     @Transactional
@@ -83,18 +79,21 @@ public class ReconciliationService {
         }
         List<BankStatementItem> items = validateAndNormalizeItems(parseCsv(csvContent));
         String hash = sha256(businessDate + "\n" + csvContent.trim());
-        return executeRun(businessDate, items, hash);
+        return executeRun(TenantContext.requireTenantId(), businessDate, items, hash);
     }
 
     public List<ReconciliationRunSummary> listRuns(int limit) {
+        UUID tenantId = TenantContext.requireTenantId();
         int clamped = Math.max(1, Math.min(limit, 100));
         return jdbc.sql("""
                 SELECT id, business_date, source_file_hash, total_bank_records, total_ledger_records,
                        matched_count, mismatch_count, duration_ms, created_at
                   FROM reconciliation_runs
+                 WHERE tenant_id = :tenantId
                  ORDER BY created_at DESC
                  LIMIT :limit
                 """)
+                .param("tenantId", tenantId)
                 .param("limit", clamped)
                 .query((rs, rowNum) -> new ReconciliationRunSummary(
                         rs.getObject("id", UUID.class),
@@ -110,8 +109,12 @@ public class ReconciliationService {
     }
 
     private ReconciliationRunResponse executeRun(
-            LocalDate businessDate, List<BankStatementItem> bankItems, String sourceFileHash) {
-        UUID existingRun = jdbc.sql("SELECT id FROM reconciliation_runs WHERE source_file_hash = :hash")
+            UUID tenantId, LocalDate businessDate, List<BankStatementItem> bankItems, String sourceFileHash) {
+        UUID existingRun = jdbc.sql("""
+                SELECT id FROM reconciliation_runs
+                 WHERE tenant_id = :tenantId AND source_file_hash = :hash
+                """)
+                .param("tenantId", tenantId)
                 .param("hash", sourceFileHash)
                 .query(UUID.class)
                 .optional()
@@ -127,16 +130,17 @@ public class ReconciliationService {
         Instant dayStartUtc = businessDate.atStartOfDay(businessZoneId).toInstant();
         Instant dayEndUtc = businessDate.plusDays(1).atStartOfDay(businessZoneId).toInstant();
 
-        // Fetch all bank-channel (IBAN/POS) SUCCEEDED intents settled on businessDate (Europe/Istanbul)
         List<LedgerBankTx> ledgerTxs = jdbc.sql("""
                 SELECT id, provider_tx_id, amount_try, kind
                   FROM payment_intents
-                 WHERE status = 'SUCCEEDED'
+                 WHERE tenant_id = :tenantId
+                   AND status = 'SUCCEEDED'
                    AND method IN ('IBAN', 'POS')
                    AND provider_tx_id IS NOT NULL
                    AND settled_at >= :startUtc
                    AND settled_at < :endUtc
                 """)
+                .param("tenantId", tenantId)
                 .param("startUtc", Timestamp.from(dayStartUtc))
                 .param("endUtc", Timestamp.from(dayEndUtc))
                 .query((rs, rowNum) -> {
@@ -234,14 +238,15 @@ public class ReconciliationService {
 
         jdbc.sql("""
                 INSERT INTO reconciliation_runs (
-                    id, business_date, source_file_hash, total_bank_records, total_ledger_records,
+                    id, tenant_id, business_date, source_file_hash, total_bank_records, total_ledger_records,
                     matched_count, mismatch_count, duration_ms, created_at
                 ) VALUES (
-                    :id, :bdate, :hash, :bankCnt, :ledgerCnt,
+                    :id, :tenantId, :bdate, :hash, :bankCnt, :ledgerCnt,
                     :matched, :mismatched, :dur, :now
                 )
                 """)
                 .param("id", runId)
+                .param("tenantId", tenantId)
                 .param("bdate", Date.valueOf(businessDate))
                 .param("hash", sourceFileHash)
                 .param("bankCnt", bankItems.size())
@@ -292,13 +297,15 @@ public class ReconciliationService {
     }
 
     public ReconciliationRunResponse getRun(UUID runId) {
+        UUID tenantId = TenantContext.requireTenantId();
         var header = jdbc.sql("""
                 SELECT id, business_date, source_file_hash, total_bank_records, total_ledger_records,
                        matched_count, mismatch_count, duration_ms, created_at
                   FROM reconciliation_runs
-                 WHERE id = :id
+                 WHERE id = :id AND tenant_id = :tenantId
                 """)
                 .param("id", runId)
+                .param("tenantId", tenantId)
                 .query((rs, rowNum) -> new ReconciliationRunResponse(
                         rs.getObject("id", UUID.class),
                         rs.getDate("business_date").toLocalDate(),

@@ -2,6 +2,8 @@ package com.villagov.outbox;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.villagov.auth.AuthPrincipal;
+import com.villagov.auth.TenantContext;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -35,6 +37,21 @@ public class OutboxService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID enqueue(String aggregateType, UUID aggregateId, String eventType, Object payload) {
+        UUID tenantId = null;
+        try {
+            tenantId = TenantContext.requireTenantId();
+        } catch (Exception ignored) {
+            AuthPrincipal p = TenantContext.currentPrincipalOrNull();
+            if (p != null) {
+                tenantId = p.tenantId();
+            }
+        }
+        return enqueueForTenant(tenantId, aggregateType, aggregateId, eventType, payload);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID enqueueForTenant(
+            UUID tenantId, String aggregateType, UUID aggregateId, String eventType, Object payload) {
         UUID id = UUID.randomUUID();
         Instant now = clock.instant();
         String json;
@@ -45,12 +62,15 @@ public class OutboxService {
         }
         jdbc.sql("""
                 INSERT INTO outbox_events (
-                    id, aggregate_type, aggregate_id, event_type, payload, status, attempts, next_attempt_at, created_at
+                    id, tenant_id, aggregate_type, aggregate_id, event_type, payload,
+                    status, attempts, next_attempt_at, created_at
                 ) VALUES (
-                    :id, :aggType, :aggId, :eventType, CAST(:payload AS jsonb), 'PENDING', 0, :now, :now
+                    :id, :tenantId, :aggType, :aggId, :eventType, CAST(:payload AS jsonb),
+                    'PENDING', 0, :now, :now
                 )
                 """)
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .param("aggType", aggregateType)
                 .param("aggId", aggregateId)
                 .param("eventType", eventType)
@@ -60,10 +80,6 @@ public class OutboxService {
         return id;
     }
 
-    /**
-     * Claims due PENDING events (and expired PROCESSING leases) using FOR UPDATE SKIP LOCKED
-     * so concurrent workers never pick the same row and no DB transaction is held during HTTP delivery.
-     */
     @Transactional
     public List<ClaimedEvent> claimBatch(int limit, long leaseSeconds) {
         Instant now = clock.instant();

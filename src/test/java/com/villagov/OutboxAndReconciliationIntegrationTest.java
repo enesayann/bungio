@@ -190,26 +190,29 @@ class OutboxAndReconciliationIntegrationTest extends AbstractIntegrationTest {
         UUID anchorResId = UUID.randomUUID();
         jdbc.sql("""
                 INSERT INTO reservations (
-                    id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
+                    id, tenant_id, property_id, public_token, guest_name, guest_phone, channel, agency_commission_ratio,
                     stay_period, status, total_amount_try, deposit_amount_try, hold_expires_at
                 ) VALUES (
-                    :id, :pid, 'Bulk Anchor', '+905550000000', 'WEB', 0.00,
+                    :id, :tid, :pid, :pubToken, 'Bulk Anchor', '+905550000000', 'WEB', 0.00,
                     daterange('2029-05-01'::date, '2029-05-03'::date, '[)'), 'CONFIRMED', 12000.00, 3600.00, now()
                 )
                 """)
                 .param("id", anchorResId)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
                 .param("pid", prop.id())
+                .param("pubToken", "bulk-token-" + anchorResId.toString().replace("-", ""))
                 .update();
 
         // Bulk insert 10,000 settled bank REFUND/DEPOSIT records using SQL generate_series
         jdbc.sql("""
                 INSERT INTO payment_intents (
-                    id, reservation_id, kind, amount_try, method, provider_tx_id, status, settled_at, created_at, updated_at
+                    id, tenant_id, reservation_id, kind, amount_try, method, provider_tx_id, status, settled_at, created_at, updated_at
                 )
-                SELECT gen_random_uuid(), :resId, 'REFUND', 1000.00, 'IBAN',
+                SELECT gen_random_uuid(), :tid, :resId, 'REFUND', 1000.00, 'IBAN',
                        'BULK-TX-' || lpad(g::text, 6, '0'), 'SUCCEEDED', :ts, :ts, :ts
                   FROM generate_series(1, 10000) AS g
                 """)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
                 .param("resId", anchorResId)
                 .param("ts", Timestamp.from(settledInWindow))
                 .update();

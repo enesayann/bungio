@@ -3,6 +3,7 @@ package com.villagov.reservation;
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
+import com.villagov.reservation.ReservationDtos.UpdateReservationNotesRequest;
 import com.villagov.reservation.ReservationService.HoldOutcome;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
@@ -11,6 +12,7 @@ import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -51,6 +53,12 @@ public class ReservationController {
     @GetMapping("/{id}")
     public ReservationDetailResponse getReservation(@PathVariable UUID id) {
         return reservationService.getDetail(id);
+    }
+
+    @PatchMapping("/{id}/notes")
+    public ReservationResponse updateNotes(
+            @PathVariable UUID id, @Valid @RequestBody UpdateReservationNotesRequest request) {
+        return reservationService.updateNotes(id, request.notes());
     }
 
     @PostMapping("/{id}/release-hold")

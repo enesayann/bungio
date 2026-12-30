@@ -2,6 +2,7 @@ package com.villagov.idempotency;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,10 +21,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Stripe-style idempotency guard backed by PostgreSQL UNIQUE (scope, idempotency_key).
- * Guarantees at-most-once execution per active key, rejects payload mismatches with 409,
- * fails fast with 409 + Retry-After when an identical request is currently IN_PROGRESS,
- * and allows atomic completion within the caller's business transaction.
+ * Stripe-style idempotency guard backed by PostgreSQL UNIQUE (tenant_id, scope, idempotency_key).
  */
 @Service
 public class IdempotencyService {
@@ -77,25 +75,23 @@ public class IdempotencyService {
         }
     }
 
-    /**
-     * Atomically inserts an IN_PROGRESS lock in a standalone transaction (REQUIRES_NEW)
-     * so concurrent requests arriving during external Mock Bank calls immediately observe IN_PROGRESS.
-     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public AcquireResult acquire(String scope, String key, String requestHash) {
         validateKey(key);
+        UUID tenantId = TenantContext.requireTenantId();
         Instant now = clock.instant();
         Instant expiresAt = now.plus(ttlHours, ChronoUnit.HOURS);
 
         int inserted = jdbc.sql("""
                 INSERT INTO idempotency_keys (
-                    id, scope, idempotency_key, request_hash, status, created_at, updated_at, expires_at
+                    id, tenant_id, scope, idempotency_key, request_hash, status, created_at, updated_at, expires_at
                 ) VALUES (
-                    :id, :scope, :key, :hash, 'IN_PROGRESS', :now, :now, :expiresAt
+                    :id, :tenantId, :scope, :key, :hash, 'IN_PROGRESS', :now, :now, :expiresAt
                 )
-                ON CONFLICT (scope, idempotency_key) DO NOTHING
+                ON CONFLICT (tenant_id, scope, idempotency_key) DO NOTHING
                 """)
                 .param("id", UUID.randomUUID())
+                .param("tenantId", tenantId)
                 .param("scope", scope)
                 .param("key", key)
                 .param("hash", requestHash)
@@ -110,9 +106,10 @@ public class IdempotencyService {
         ExistingRow existing = jdbc.sql("""
                 SELECT request_hash, status, http_status, response_body::text, updated_at, expires_at
                   FROM idempotency_keys
-                 WHERE scope = :scope AND idempotency_key = :key
+                 WHERE tenant_id = :tenantId AND scope = :scope AND idempotency_key = :key
                    FOR UPDATE
                 """)
+                .param("tenantId", tenantId)
                 .param("scope", scope)
                 .param("key", key)
                 .query((rs, rowNum) -> new ExistingRow(
@@ -124,7 +121,6 @@ public class IdempotencyService {
                         rs.getTimestamp("expires_at").toInstant()))
                 .single();
 
-        // Expired idempotency record (> ttlHours): reset and treat as fresh key
         if (!existing.expiresAt().isAfter(now)) {
             jdbc.sql("""
                     UPDATE idempotency_keys
@@ -135,11 +131,12 @@ public class IdempotencyService {
                            created_at = :now,
                            updated_at = :now,
                            expires_at = :expiresAt
-                     WHERE scope = :scope AND idempotency_key = :key
+                     WHERE tenant_id = :tenantId AND scope = :scope AND idempotency_key = :key
                     """)
                     .param("hash", requestHash)
                     .param("now", Timestamp.from(now))
                     .param("expiresAt", Timestamp.from(expiresAt))
+                    .param("tenantId", tenantId)
                     .param("scope", scope)
                     .param("key", key)
                     .update();
@@ -159,15 +156,15 @@ public class IdempotencyService {
                     existing.responseBody());
         }
 
-        // Recover stale IN_PROGRESS locks older than staleSeconds
         if (existing.updatedAt().plusSeconds(staleSeconds).isBefore(now)) {
             jdbc.sql("""
                     UPDATE idempotency_keys
                        SET updated_at = :now, expires_at = :expiresAt
-                     WHERE scope = :scope AND idempotency_key = :key
+                     WHERE tenant_id = :tenantId AND scope = :scope AND idempotency_key = :key
                     """)
                     .param("now", Timestamp.from(now))
                     .param("expiresAt", Timestamp.from(expiresAt))
+                    .param("tenantId", tenantId)
                     .param("scope", scope)
                     .param("key", key)
                     .update();
@@ -181,21 +178,17 @@ public class IdempotencyService {
                 1);
     }
 
-    /**
-     * Marks the key COMPLETED inside the caller's active business transaction so the domain mutation
-     * and the cached idempotent response commit atomically with zero crash-duplication window.
-     */
     @Transactional(propagation = Propagation.MANDATORY)
     public void completeInCurrentTx(String scope, String key, int httpStatus, Object responseBody) {
-        updateCompleted(scope, key, httpStatus, responseBody);
+        updateCompleted(TenantContext.requireTenantId(), scope, key, httpStatus, responseBody);
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void complete(String scope, String key, int httpStatus, Object responseBody) {
-        updateCompleted(scope, key, httpStatus, responseBody);
+        updateCompleted(TenantContext.requireTenantId(), scope, key, httpStatus, responseBody);
     }
 
-    private void updateCompleted(String scope, String key, int httpStatus, Object responseBody) {
+    private void updateCompleted(UUID tenantId, String scope, String key, int httpStatus, Object responseBody) {
         String json = toJson(responseBody);
         jdbc.sql("""
                 UPDATE idempotency_keys
@@ -203,26 +196,25 @@ public class IdempotencyService {
                        http_status = :httpStatus,
                        response_body = CAST(:body AS jsonb),
                        updated_at = :now
-                 WHERE scope = :scope AND idempotency_key = :key
+                 WHERE tenant_id = :tenantId AND scope = :scope AND idempotency_key = :key
                 """)
                 .param("httpStatus", httpStatus)
                 .param("body", json)
                 .param("now", Timestamp.from(clock.instant()))
+                .param("tenantId", tenantId)
                 .param("scope", scope)
                 .param("key", key)
                 .update();
     }
 
-    /**
-     * Releases an IN_PROGRESS key when a deterministic business error (e.g. 409 DATE_RANGE_UNAVAILABLE)
-     * or rollback occurs so the client can fix or retry safely.
-     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void release(String scope, String key) {
+        UUID tenantId = TenantContext.requireTenantId();
         jdbc.sql("""
                 DELETE FROM idempotency_keys
-                 WHERE scope = :scope AND idempotency_key = :key AND status = 'IN_PROGRESS'
+                 WHERE tenant_id = :tenantId AND scope = :scope AND idempotency_key = :key AND status = 'IN_PROGRESS'
                 """)
+                .param("tenantId", tenantId)
                 .param("scope", scope)
                 .param("key", key)
                 .update();
@@ -270,14 +262,17 @@ public class IdempotencyService {
     }
 
     public Optional<CachedResponse> findCompleted(String scope, String key) {
+        UUID tenantId = TenantContext.requireTenantId();
         return jdbc.sql("""
                 SELECT http_status, response_body::text
                   FROM idempotency_keys
-                 WHERE scope = :scope
+                 WHERE tenant_id = :tenantId
+                   AND scope = :scope
                    AND idempotency_key = :key
                    AND status = 'COMPLETED'
                    AND expires_at > :now
                 """)
+                .param("tenantId", tenantId)
                 .param("scope", scope)
                 .param("key", key)
                 .param("now", Timestamp.from(clock.instant()))

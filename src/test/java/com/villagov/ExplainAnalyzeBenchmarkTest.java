@@ -16,22 +16,25 @@ class ExplainAnalyzeBenchmarkTest extends AbstractIntegrationTest {
     void verifyPartialAndGistIndexPlansOnPostgreSQL() {
         UUID targetPropId = UUID.randomUUID();
         jdbc.sql("""
-                INSERT INTO properties (id, code, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
-                VALUES (:id, :code, 'Benchmark Target Villa', 'Sapanca', 4, 8000.00, 0.30, TRUE)
+                INSERT INTO properties (id, tenant_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
+                VALUES (:id, :tid, :code, :slug, 'Benchmark Target Villa', 'Sapanca', 4, 8000.00, 0.30, TRUE)
                 """)
                 .param("id", targetPropId)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
                 .param("code", "BMK-" + targetPropId.toString().substring(0, 6))
+                .param("slug", "bmk-" + targetPropId.toString().substring(0, 12))
                 .update();
 
         // Seed 5,000 historical SENT outbox rows + 20 due PENDING rows to demonstrate partial index selectivity
         jdbc.sql("""
-                INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status, attempts, next_attempt_at)
-                SELECT gen_random_uuid(), 'RESERVATION', :aggId, 'RESERVATION_CONFIRMED', '{"bench":true}'::jsonb,
+                INSERT INTO outbox_events (id, tenant_id, aggregate_type, aggregate_id, event_type, payload, status, attempts, next_attempt_at)
+                SELECT gen_random_uuid(), :tid, 'RESERVATION', :aggId, 'RESERVATION_CONFIRMED', '{"bench":true}'::jsonb,
                        CASE WHEN g <= 20 THEN 'PENDING' ELSE 'SENT' END,
                        0,
                        now() - (g || ' seconds')::interval
                   FROM generate_series(1, 5020) AS g
                 """)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
                 .param("aggId", targetPropId)
                 .update();
 
@@ -52,33 +55,42 @@ class ExplainAnalyzeBenchmarkTest extends AbstractIntegrationTest {
         // Seed 50 properties * 200 non-overlapping reservations = 10,000 rows so Postgres chooses GiST index over Seq Scan
         jdbc.sql("""
                 WITH props AS (
-                    INSERT INTO properties (id, code, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
-                    SELECT gen_random_uuid(), 'BVP-' || g || '-' || substr(md5(random()::text), 1, 5),
+                    INSERT INTO properties (id, tenant_id, code, slug, name, district, max_guests, nightly_rate_try, deposit_ratio, active)
+                    SELECT gen_random_uuid(), :tid,
+                           'BVP-' || g || '-' || substr(md5(random()::text), 1, 5),
+                           'bvp-' || g || '-' || substr(md5(gen_random_uuid()::text), 1, 10),
                            'Sapanca Villa ' || g, 'Sapanca', 4, 8000.00, 0.30, TRUE
                       FROM generate_series(1, 50) AS g
                     RETURNING id
                 )
                 INSERT INTO reservations (
-                    id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
+                    id, tenant_id, property_id, public_token, guest_name, guest_phone, channel, agency_commission_ratio,
                     stay_period, status, total_amount_try, deposit_amount_try, hold_expires_at
                 )
-                SELECT gen_random_uuid(), p.id, 'Bench Guest', '+905550000000', 'WEB', 0.00,
+                SELECT gen_random_uuid(), :tid, p.id,
+                       md5(gen_random_uuid()::text) || substr(md5(random()::text), 1, 16),
+                       'Bench Guest', '+905550000000', 'WEB', 0.00,
                        daterange(DATE '2030-01-01' + (n * 3), DATE '2030-01-01' + (n * 3 + 2), '[)'),
                        'CONFIRMED', 16000.00, 4800.00, now() + interval '15 minutes'
                   FROM props p
                   CROSS JOIN generate_series(0, 199) AS n
-                """).update();
+                """)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
+                .update();
 
         jdbc.sql("""
                 INSERT INTO reservations (
-                    id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
+                    id, tenant_id, property_id, public_token, guest_name, guest_phone, channel, agency_commission_ratio,
                     stay_period, status, total_amount_try, deposit_amount_try, hold_expires_at
                 )
-                SELECT gen_random_uuid(), :pid, 'Target Guest', '+905550000000', 'WEB', 0.00,
+                SELECT gen_random_uuid(), :tid, :pid,
+                       md5(gen_random_uuid()::text) || substr(md5(random()::text), 1, 16),
+                       'Target Guest', '+905550000000', 'WEB', 0.00,
                        daterange(DATE '2030-01-01' + (n * 3), DATE '2030-01-01' + (n * 3 + 2), '[)'),
                        'CONFIRMED', 16000.00, 4800.00, now() + interval '15 minutes'
                   FROM generate_series(0, 199) AS n
                 """)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
                 .param("pid", targetPropId)
                 .update();
 

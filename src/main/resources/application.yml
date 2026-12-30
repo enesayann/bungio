@@ -37,6 +37,11 @@ villagov:
   idempotency-stale-seconds: 60
   idempotency-ttl-hours: 24
   availability-cache-ttl-seconds: 60
+  auth:
+    jwt-secret: ${VILLAGOV_JWT_SECRET:villagov-local-dev-jwt-secret-must-be-at-least-32-chars}
+    jwt-ttl-hours: ${VILLAGOV_JWT_TTL_HOURS:24}
+  seed:
+    enabled: ${VILLAGOV_SEED_ENABLED:false}
   cors:
     allowed-origins: ${VILLAGOV_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
   rate-limit:

@@ -32,7 +32,21 @@ export const options = {
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
 
 export function setup() {
-  const code = `SAP-${Date.now().toString().slice(-6)}`;
+  const stamp = Date.now().toString();
+  const reg = http.post(
+    `${BASE_URL}/api/v1/auth/register`,
+    JSON.stringify({
+      businessName: `k6 Peak Rush ${stamp}`,
+      fullName: 'k6 Operator',
+      email: `k6-rush-${stamp}@villagov.local`,
+      password: 'K6LoadTestPassword1!',
+    }),
+    { headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'k6-setup-auth' } }
+  );
+  check(reg, { 'setup operator registered': (r) => r.status === 201 });
+  const token = reg.json('accessToken');
+
+  const code = `SAP-${stamp.slice(-6)}`;
   const res = http.post(
     `${BASE_URL}/api/v1/properties`,
     JSON.stringify({
@@ -43,10 +57,16 @@ export function setup() {
       nightlyRateTry: 8500.0,
       depositRatio: 0.3,
     }),
-    { headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'k6-setup' } }
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Client-Id': 'k6-setup',
+      },
+    }
   );
   check(res, { 'setup property created': (r) => r.status === 201 });
-  return { propertyId: res.json('id') };
+  return { propertyId: res.json('id'), token };
 }
 
 export default function (data) {
@@ -64,6 +84,7 @@ export default function (data) {
     {
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${data.token}`,
         'Idempotency-Key': key,
         'X-Client-Id': `vu-${__VU}`,
       },

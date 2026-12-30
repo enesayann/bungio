@@ -15,6 +15,7 @@ public class PaymentIntentRepository {
 
     public record PaymentIntentRow(
             UUID id,
+            UUID tenantId,
             UUID reservationId,
             PaymentKind kind,
             BigDecimal amountTry,
@@ -34,6 +35,7 @@ public class PaymentIntentRepository {
 
     public PaymentIntentRow insert(
             UUID id,
+            UUID tenantId,
             UUID reservationId,
             PaymentKind kind,
             BigDecimal amountTry,
@@ -44,14 +46,15 @@ public class PaymentIntentRepository {
             Instant now) {
         jdbc.sql("""
                 INSERT INTO payment_intents (
-                    id, reservation_id, kind, amount_try, method, provider_tx_id,
+                    id, tenant_id, reservation_id, kind, amount_try, method, provider_tx_id,
                     status, settled_at, version, created_at, updated_at
                 ) VALUES (
-                    :id, :resId, :kind, :amount, :method, :txId,
+                    :id, :tenantId, :resId, :kind, :amount, :method, :txId,
                     :status, :settledAt, 0, :now, :now
                 )
                 """)
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .param("resId", reservationId)
                 .param("kind", kind.name())
                 .param("amount", amountTry)
@@ -62,7 +65,7 @@ public class PaymentIntentRepository {
                 .param("now", Timestamp.from(now))
                 .update();
         return new PaymentIntentRow(
-                id, reservationId, kind, amountTry, method, providerTxId, status, null, settledAt, now, now);
+                id, tenantId, reservationId, kind, amountTry, method, providerTxId, status, null, settledAt, now, now);
     }
 
     public Optional<PaymentIntentRow> findByIdForUpdate(UUID id) {
@@ -72,9 +75,18 @@ public class PaymentIntentRepository {
                 .optional();
     }
 
-    public List<PaymentIntentRow> findByReservationId(UUID reservationId) {
-        return jdbc.sql(baseSelect() + " WHERE reservation_id = :resId ORDER BY created_at ASC")
+    public List<PaymentIntentRow> findByReservationId(UUID tenantId, UUID reservationId) {
+        return jdbc.sql(baseSelect() + " WHERE tenant_id = :tenantId AND reservation_id = :resId ORDER BY created_at ASC")
+                .param("tenantId", tenantId)
                 .param("resId", reservationId)
+                .query(this::mapRow)
+                .list();
+    }
+
+    public List<PaymentIntentRow> findUnknownForTenant(UUID tenantId, int limit) {
+        return jdbc.sql(baseSelect() + " WHERE tenant_id = :tenantId AND status = 'UNKNOWN' ORDER BY updated_at ASC LIMIT :limit")
+                .param("tenantId", tenantId)
+                .param("limit", limit)
                 .query(this::mapRow)
                 .list();
     }
@@ -107,10 +119,6 @@ public class PaymentIntentRepository {
         return cnt != null && cnt > 0;
     }
 
-    /**
-     * Atomically claims due UNKNOWN payment/refund intents with a lease so concurrent worker instances
-     * never poll or settle the same intent simultaneously.
-     */
     @Transactional
     public List<PaymentIntentRow> claimUnknownIntents(Instant now, Instant leaseUntil, int limit) {
         return jdbc.sql("""
@@ -127,7 +135,7 @@ public class PaymentIntentRepository {
                    SET locked_until = :leaseUntil
                   FROM due
                  WHERE pi.id = due.id
-                RETURNING pi.id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
+                RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
                           pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
                 """)
                 .param("now", Timestamp.from(now))
@@ -137,10 +145,6 @@ public class PaymentIntentRepository {
                 .list();
     }
 
-    /**
-     * Atomically claims due PENDING bank refunds with a lease so concurrent worker instances
-     * never issue duplicate refund calls to the bank gateway.
-     */
     @Transactional
     public List<PaymentIntentRow> claimPendingRefunds(Instant now, Instant leaseUntil, int limit) {
         return jdbc.sql("""
@@ -158,7 +162,7 @@ public class PaymentIntentRepository {
                    SET locked_until = :leaseUntil
                   FROM due
                  WHERE pi.id = due.id
-                RETURNING pi.id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
+                RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
                           pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
                 """)
                 .param("now", Timestamp.from(now))
@@ -196,7 +200,7 @@ public class PaymentIntentRepository {
 
     private String baseSelect() {
         return """
-                SELECT id, reservation_id, kind, amount_try, method, provider_tx_id,
+                SELECT id, tenant_id, reservation_id, kind, amount_try, method, provider_tx_id,
                        status, failure_reason, settled_at, created_at, updated_at
                   FROM payment_intents
                 """;
@@ -206,6 +210,7 @@ public class PaymentIntentRepository {
         Timestamp settled = rs.getTimestamp("settled_at");
         return new PaymentIntentRow(
                 rs.getObject("id", UUID.class),
+                rs.getObject("tenant_id", UUID.class),
                 rs.getObject("reservation_id", UUID.class),
                 PaymentKind.valueOf(rs.getString("kind")),
                 rs.getBigDecimal("amount_try"),

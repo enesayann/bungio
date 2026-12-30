@@ -1,5 +1,6 @@
 package com.villagov.reservation;
 
+import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
 import com.villagov.common.GlobalExceptionHandler;
 import com.villagov.idempotency.IdempotencyService;
@@ -14,11 +15,13 @@ import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -32,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ReservationService {
 
     private static final String SCOPE_CREATE_HOLD = "CREATE_HOLD";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final PropertyService propertyService;
     private final ReservationRepository reservationRepository;
@@ -70,6 +74,7 @@ public class ReservationService {
     public record HoldOutcome(int httpStatus, ReservationResponse body) {}
 
     public HoldOutcome createHold(String idempotencyKey, CreateHoldRequest req) {
+        UUID tenantId = TenantContext.requireTenantId();
         LocalDate todayIstanbul = LocalDate.ofInstant(clock.instant(), businessZoneId);
         if (req.checkIn().isBefore(todayIstanbul)) {
             throw new ApiException(
@@ -115,10 +120,14 @@ public class ReservationService {
                 Instant now = clock.instant();
                 Instant expiresAt = now.plus(holdTtlMinutes, ChronoUnit.MINUTES);
                 UUID reservationId = UUID.randomUUID();
+                String publicToken = generatePublicToken();
+                String cleanNotes = (req.notes() == null || req.notes().isBlank()) ? null : req.notes().trim();
 
                 ReservationResponse res = reservationRepository.insertHold(
                         reservationId,
+                        tenantId,
                         req.propertyId(),
+                        publicToken,
                         req.guestName().trim(),
                         req.guestPhone().trim(),
                         req.channel(),
@@ -127,16 +136,19 @@ public class ReservationService {
                         req.checkOut(),
                         total,
                         deposit,
+                        cleanNotes,
                         expiresAt,
                         now);
 
-                outboxService.enqueue(
+                outboxService.enqueueForTenant(
+                        tenantId,
                         "RESERVATION",
                         reservationId,
                         "RESERVATION_HOLD_CREATED",
                         Map.of(
                                 "reservationId", reservationId.toString(),
                                 "propertyId", req.propertyId().toString(),
+                                "publicToken", publicToken,
                                 "checkIn", req.checkIn().toString(),
                                 "checkOut", req.checkOut().toString(),
                                 "depositAmountTry", deposit.toPlainString(),
@@ -171,23 +183,34 @@ public class ReservationService {
             LocalDate to,
             String q,
             int limit) {
-        return reservationRepository.search(propertyId, status, from, to, q, limit);
+        return reservationRepository.search(
+                TenantContext.requireTenantId(), propertyId, status, from, to, q, limit);
     }
 
     public ReservationDetailResponse getDetail(UUID reservationId) {
-        ReservationResponse reservation = reservationRepository.findById(reservationId)
+        UUID tenantId = TenantContext.requireTenantId();
+        ReservationResponse reservation = reservationRepository.findById(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
-        return new ReservationDetailResponse(reservation, reservationRepository.findPaymentSummaries(reservationId));
+        return new ReservationDetailResponse(
+                reservation, reservationRepository.findPaymentSummaries(tenantId, reservationId));
     }
 
-    /**
-     * Manually releases an unpaid HOLD without waiting 15 minutes for the expiry sweeper.
-     * Safe against races: locks the reservation row and refuses release if any deposit payment is PENDING/UNKNOWN.
-     */
+    public ReservationResponse updateNotes(UUID reservationId, String notes) {
+        UUID tenantId = TenantContext.requireTenantId();
+        String cleanNotes = (notes == null || notes.isBlank()) ? null : notes.trim();
+        int updated = reservationRepository.updateNotes(tenantId, reservationId, cleanNotes, clock.instant());
+        if (updated == 0) {
+            throw new ApiException(
+                    HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId);
+        }
+        return reservationRepository.findById(tenantId, reservationId).orElseThrow();
+    }
+
     public ReservationResponse releaseHold(UUID reservationId) {
+        UUID tenantId = TenantContext.requireTenantId();
         ReservationResponse released = txTemplate.execute(status -> {
-            ReservationResponse res = reservationRepository.findByIdForUpdate(reservationId)
+            ReservationResponse res = reservationRepository.findByIdForUpdate(tenantId, reservationId)
                     .orElseThrow(() -> new ApiException(
                             HttpStatus.NOT_FOUND,
                             "RESERVATION_NOT_FOUND",
@@ -210,8 +233,10 @@ public class ReservationService {
             }
 
             Instant now = clock.instant();
-            reservationRepository.updateStatus(reservationId, ReservationStatus.HOLD, ReservationStatus.EXPIRED, now);
-            outboxService.enqueue(
+            reservationRepository.updateStatus(
+                    tenantId, reservationId, ReservationStatus.HOLD, ReservationStatus.EXPIRED, now);
+            outboxService.enqueueForTenant(
+                    tenantId,
                     "RESERVATION",
                     reservationId,
                     "RESERVATION_EXPIRED",
@@ -219,9 +244,15 @@ public class ReservationService {
                             "reservationId", reservationId.toString(),
                             "propertyId", res.propertyId().toString(),
                             "reason", "MANUAL_RELEASE"));
-            return reservationRepository.findById(reservationId).orElseThrow();
+            return reservationRepository.findById(tenantId, reservationId).orElseThrow();
         });
         availabilityCache.evictProperty(released.propertyId());
         return released;
+    }
+
+    public static String generatePublicToken() {
+        byte[] bytes = new byte[24];
+        SECURE_RANDOM.nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
     }
 }

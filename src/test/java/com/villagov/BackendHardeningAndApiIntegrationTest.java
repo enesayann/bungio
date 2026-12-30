@@ -299,12 +299,13 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
         UUID expiredKeyRowId = UUID.randomUUID();
         jdbc.sql("""
                 INSERT INTO idempotency_keys (
-                    id, scope, idempotency_key, request_hash, status, http_status, created_at, updated_at, expires_at
+                    id, tenant_id, scope, idempotency_key, request_hash, status, http_status, created_at, updated_at, expires_at
                 ) VALUES (
-                    :id, 'TEST_SCOPE', :key, :hash, 'COMPLETED', 200, :past, :past, :past
+                    :id, :tid, 'TEST_SCOPE', :key, :hash, 'COMPLETED', 200, :past, :past, :past
                 )
                 """)
                 .param("id", expiredKeyRowId)
+                .param("tid", DEFAULT_TEST_TENANT_ID)
                 .param("key", "expired-" + expiredKeyRowId)
                 .param("hash", "0".repeat(64))
                 .param("past", Timestamp.from(Instant.now().minusSeconds(3600)))

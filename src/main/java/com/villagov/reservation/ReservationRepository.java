@@ -18,7 +18,9 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ReservationRepository {
 
-    public record ExpiredHoldRow(UUID id, UUID propertyId) {}
+    public record ExpiredHoldRow(UUID id, UUID tenantId, UUID propertyId) {}
+
+    public record ReservationWithTenant(UUID tenantId, ReservationResponse reservation) {}
 
     private final JdbcClient jdbc;
 
@@ -26,12 +28,6 @@ public class ReservationRepository {
         this.jdbc = jdbc;
     }
 
-    /**
-     * Acquires a transaction-scoped PostgreSQL advisory lock keyed by property_id.
-     * Prevents GiST exclusion-constraint XID deadlocks (SQLSTATE 40P01) when dozens of concurrent
-     * guests attempt to book overlapping dates on the same villa, while leaving different properties
-     * completely uncontended.
-     */
     public void lockPropertyForBooking(UUID propertyId) {
         jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
                 .param("key", propertyId.toString())
@@ -41,7 +37,9 @@ public class ReservationRepository {
 
     public ReservationResponse insertHold(
             UUID id,
+            UUID tenantId,
             UUID propertyId,
+            String publicToken,
             String guestName,
             String guestPhone,
             BookingChannel channel,
@@ -50,21 +48,24 @@ public class ReservationRepository {
             LocalDate checkOut,
             BigDecimal totalAmountTry,
             BigDecimal depositAmountTry,
+            String notes,
             Instant holdExpiresAt,
             Instant now) {
         jdbc.sql("""
                 INSERT INTO reservations (
-                    id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
-                    stay_period, status, total_amount_try, deposit_amount_try,
-                    hold_expires_at, version, created_at, updated_at
+                    id, tenant_id, property_id, public_token, guest_name, guest_phone, channel,
+                    agency_commission_ratio, stay_period, status, total_amount_try, deposit_amount_try,
+                    notes, hold_expires_at, version, created_at, updated_at
                 ) VALUES (
-                    :id, :propertyId, :guestName, :guestPhone, :channel, :commissionRatio,
-                    daterange(:checkIn, :checkOut, '[)'), 'HOLD', :total, :deposit,
-                    :holdExpiresAt, 0, :now, :now
+                    :id, :tenantId, :propertyId, :publicToken, :guestName, :guestPhone, :channel,
+                    :commissionRatio, daterange(:checkIn, :checkOut, '[)'), 'HOLD', :total, :deposit,
+                    :notes, :holdExpiresAt, 0, :now, :now
                 )
                 """)
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .param("propertyId", propertyId)
+                .param("publicToken", publicToken)
                 .param("guestName", guestName)
                 .param("guestPhone", guestPhone)
                 .param("channel", channel.name())
@@ -73,12 +74,14 @@ public class ReservationRepository {
                 .param("checkOut", Date.valueOf(checkOut))
                 .param("total", totalAmountTry)
                 .param("deposit", depositAmountTry)
+                .param("notes", notes)
                 .param("holdExpiresAt", Timestamp.from(holdExpiresAt))
                 .param("now", Timestamp.from(now))
                 .update();
         return new ReservationResponse(
                 id,
                 propertyId,
+                publicToken,
                 guestName,
                 guestPhone,
                 channel,
@@ -88,34 +91,47 @@ public class ReservationRepository {
                 ReservationStatus.HOLD,
                 totalAmountTry,
                 depositAmountTry,
+                notes,
                 holdExpiresAt,
                 now,
                 now);
     }
 
-    public Optional<ReservationResponse> findById(UUID id) {
-        return jdbc.sql(baseSelect() + " WHERE id = :id")
+    public Optional<ReservationResponse> findById(UUID tenantId, UUID id) {
+        return jdbc.sql(baseSelect() + " WHERE id = :id AND tenant_id = :tenantId")
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .query(this::mapRow)
                 .optional();
     }
 
-    public Optional<ReservationResponse> findByIdForUpdate(UUID id) {
-        return jdbc.sql(baseSelect() + " WHERE id = :id FOR UPDATE")
+    public Optional<ReservationResponse> findByIdForUpdate(UUID tenantId, UUID id) {
+        return jdbc.sql(baseSelect() + " WHERE id = :id AND tenant_id = :tenantId FOR UPDATE")
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .query(this::mapRow)
+                .optional();
+    }
+
+    public Optional<ReservationWithTenant> findByPublicToken(String publicToken) {
+        return jdbc.sql(baseSelect() + " WHERE public_token = :token")
+                .param("token", publicToken)
+                .query((rs, rowNum) -> new ReservationWithTenant(
+                        rs.getObject("tenant_id", UUID.class), mapRow(rs, rowNum)))
                 .optional();
     }
 
     public List<ReservationResponse> search(
+            UUID tenantId,
             UUID propertyId,
             ReservationStatus status,
             LocalDate from,
             LocalDate to,
             String queryText,
             int limit) {
-        StringBuilder sql = new StringBuilder(baseSelect()).append(" WHERE 1=1");
+        StringBuilder sql = new StringBuilder(baseSelect()).append(" WHERE tenant_id = :tenantId");
         Map<String, Object> params = new HashMap<>();
+        params.put("tenantId", tenantId);
 
         if (propertyId != null) {
             sql.append(" AND property_id = :propertyId");
@@ -153,25 +169,37 @@ public class ReservationRepository {
         return spec.query(this::mapRow).list();
     }
 
-    public int updateStatus(UUID id, ReservationStatus expectedStatus, ReservationStatus newStatus, Instant now) {
+    public int updateStatus(
+            UUID tenantId, UUID id, ReservationStatus expectedStatus, ReservationStatus newStatus, Instant now) {
         return jdbc.sql("""
                 UPDATE reservations
                    SET status = :newStatus,
                        version = version + 1,
                        updated_at = :now
-                 WHERE id = :id AND status = :expectedStatus
+                 WHERE id = :id AND tenant_id = :tenantId AND status = :expectedStatus
                 """)
                 .param("newStatus", newStatus.name())
                 .param("now", Timestamp.from(now))
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .param("expectedStatus", expectedStatus.name())
                 .update();
     }
 
-    /**
-     * Sweeps expired HOLD rows while skipping any reservation that has an active PENDING or UNKNOWN
-     * deposit payment intent in flight.
-     */
+    public int updateNotes(UUID tenantId, UUID id, String notes, Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET notes = :notes,
+                       updated_at = :now
+                 WHERE id = :id AND tenant_id = :tenantId
+                """)
+                .param("notes", notes)
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .update();
+    }
+
     public List<ExpiredHoldRow> expireOverdueHolds(Instant now, int limit) {
         return jdbc.sql("""
                 WITH due AS (
@@ -196,23 +224,25 @@ public class ReservationRepository {
                        updated_at = :now
                   FROM due
                  WHERE r.id = due.id
-                RETURNING r.id, r.property_id
+                RETURNING r.id, r.tenant_id, r.property_id
                 """)
                 .param("now", Timestamp.from(now))
                 .param("limit", limit)
                 .query((rs, rowNum) -> new ExpiredHoldRow(
                         rs.getObject("id", UUID.class),
+                        rs.getObject("tenant_id", UUID.class),
                         rs.getObject("property_id", UUID.class)))
                 .list();
     }
 
-    public List<PaymentIntentSummary> findPaymentSummaries(UUID reservationId) {
+    public List<PaymentIntentSummary> findPaymentSummaries(UUID tenantId, UUID reservationId) {
         return jdbc.sql("""
                 SELECT id, kind, amount_try, method, provider_tx_id, status, settled_at, failure_reason
                   FROM payment_intents
-                 WHERE reservation_id = :reservationId
+                 WHERE tenant_id = :tenantId AND reservation_id = :reservationId
                  ORDER BY created_at ASC
                 """)
+                .param("tenantId", tenantId)
                 .param("reservationId", reservationId)
                 .query((rs, rowNum) -> {
                     Timestamp settled = rs.getTimestamp("settled_at");
@@ -231,9 +261,9 @@ public class ReservationRepository {
 
     private String baseSelect() {
         return """
-                SELECT id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
-                       lower(stay_period) AS check_in, upper(stay_period) AS check_out,
-                       status, total_amount_try, deposit_amount_try, hold_expires_at, created_at, updated_at
+                SELECT id, tenant_id, property_id, public_token, guest_name, guest_phone, channel,
+                       agency_commission_ratio, lower(stay_period) AS check_in, upper(stay_period) AS check_out,
+                       status, total_amount_try, deposit_amount_try, notes, hold_expires_at, created_at, updated_at
                   FROM reservations
                 """;
     }
@@ -243,6 +273,7 @@ public class ReservationRepository {
         return new ReservationResponse(
                 rs.getObject("id", UUID.class),
                 rs.getObject("property_id", UUID.class),
+                rs.getString("public_token"),
                 rs.getString("guest_name"),
                 rs.getString("guest_phone"),
                 BookingChannel.valueOf(rs.getString("channel")),
@@ -252,6 +283,7 @@ public class ReservationRepository {
                 ReservationStatus.valueOf(rs.getString("status")),
                 rs.getBigDecimal("total_amount_try"),
                 rs.getBigDecimal("deposit_amount_try"),
+                rs.getString("notes"),
                 holdExp != null ? holdExp.toInstant() : null,
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant());

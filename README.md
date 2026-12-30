@@ -6,6 +6,8 @@ Villagov is a Java 21 / Spring Boot 3 backend built on PostgreSQL 16 and Redis 7
 
 ## Core Design
 
+- **Multi-Tenant Isolation & Role-Based JWT Auth (`OPERATOR` / `OWNER`):** Every domain table (`properties`, `reservations`, `payment_intents`, `ledger_entries`, `idempotency_keys`, `reconciliation_runs`) enforces `NOT NULL` `tenant_id` without a fallback default. Stateless HS256 JWT authentication isolates operators from each other while granting property owners (`OWNER`) strictly read-only, phone-masked access to their assigned villas (`/api/v1/owner/overview` with cross-month day proration).
+- **Shareable Guest Links (No Guest Signup):** Unpredictable 192-bit `public_token` reservation links (`/api/v1/public/reservations/{publicToken}`) and public villa availability/hold endpoints (`/api/v1/public/properties/{slug}`) let operators share live reservation summaries and IBAN details over WhatsApp while preserving GiST overlap protection.
 - **Zero Double-Booking (`btree_gist` + Per-Property Advisory Lock):** Reservations store half-open `[check_in, check_out)` `DATERANGE` intervals protected by a partial PostgreSQL exclusion constraint (`EXCLUDE USING gist (property_id WITH =, stay_period WITH &&) WHERE (status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL'))`). Adjacent checkout/check-in days work naturally, overlapping holds fail with `409 DATE_RANGE_UNAVAILABLE`, and a transaction-scoped `pg_advisory_xact_lock` keyed by `property_id` prevents GiST XID deadlocks (`40P01`) under heavy contention on a single villa.
 - **Stripe-Style Idempotency Keys:** Backed by PostgreSQL `UNIQUE (scope, idempotency_key)` and SHA-256 request hashing. Concurrent in-flight duplicates fail fast with `409 IDEMPOTENCY_IN_PROGRESS` (`Retry-After: 1`); reusing a key with a different payload returns `409`.
 - **Two-Transaction Payment Flow:** External Mock Bank calls run outside any open database transaction. Timeouts transition the intent to `UNKNOWN` (`202 Accepted`) and `PaymentAndRefundWorker` resolves it by polling bank status. `EXPIRED` is terminal: if a late bank debit arrives after expiry, Villagov posts it to the ledger and queues an automatic refund so bank reconciliation stays exact.
@@ -55,26 +57,47 @@ docker run --rm --network villagov_default \
 
 ## API Overview (`/api/v1`)
 
-CORS is pre-configured for local web/mobile frontend development (`http://localhost:3000`, `http://localhost:5173`, override via `VILLAGOV_CORS_ALLOWED_ORIGINS`).
+CORS is pre-configured for local web/mobile frontend development (`http://localhost:3000`, `http://localhost:5173`, override via `VILLAGOV_CORS_ALLOWED_ORIGINS`). Local `docker compose up --build` seeds demo accounts (`operator@sapancagol.com`, `evsahibi@sapancagol.com`, `operator@kirkpinar.com` — password `Villagov2026!`).
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/properties?activeOnly=` | List all villa and bungalow properties |
-| `POST` | `/properties` | Create a villa or bungalow property |
-| `GET` | `/properties/{id}` | Retrieve a single property by ID |
-| `PATCH` | `/properties/{id}` | Update property name, district, capacity, rate, deposit ratio, or active state |
-| `GET` | `/properties/{id}/availability?from=&to=` | Query availability calendar (Redis cached with O(1) version invalidation) |
-| `GET` | `/reservations?propertyId=&status=&from=&to=&q=` | Filter and search reservations by property, status, stay window, or guest |
-| `POST` | `/reservations/holds` | Create a timed `HOLD` (`Idempotency-Key` required) |
-| `GET` | `/reservations/{id}` | Retrieve reservation and payment intent history |
-| `POST` | `/reservations/{id}/release-hold` | Manually expire an unpaid `HOLD` when no payment is in flight |
-| `POST` | `/reservations/{id}/payments` | Settle `DEPOSIT` or `REMAINDER` (`Idempotency-Key` required, optional `X-Mock-Bank-Mode`) |
-| `POST` | `/reservations/{id}/cancel` | Cancel before check-in (7-day `Europe/Istanbul` rule, channel-split refunds) (`Idempotency-Key` required) |
-| `GET` | `/reconciliation/runs?limit=` | List end-of-day reconciliation run summaries |
-| `POST` | `/reconciliation/runs` | Run end-of-day reconciliation (`application/json` or `text/csv`) |
-| `GET` | `/reconciliation/runs/{runId}` | Fetch reconciliation summary and mismatch details |
-| `GET` | `/ledger/trial-balance` | Inspect per-account totals and verify global balance |
-| `GET` | `/ledger/entries?limit=` | Inspect recent double-entry journal postings and lines |
+| Method | Endpoint | Access | Description |
+|---|---|---|---|
+| `POST` | `/auth/register` | Public | Register a new villa/bungalow operator business and issue JWT |
+| `POST` | `/auth/login` | Public | Authenticate `OPERATOR` or `OWNER` and issue JWT |
+| `GET` | `/auth/me` | `OPERATOR` / `OWNER` | Fetch current user and tenant profile |
+| `POST` | `/auth/change-password` | `OPERATOR` / `OWNER` | Change current user password |
+| `GET` / `PATCH` | `/tenant` | `OPERATOR` | View or update business name, WhatsApp phone, IBAN, and account holder |
+| `GET` / `POST` | `/owners` | `OPERATOR` | List property owners or create/assign an `OWNER` to tenant villas |
+| `DELETE` | `/owners/{ownerId}/properties/{propertyId}` | `OPERATOR` | Revoke an owner's access to a villa |
+| `GET` | `/dashboard/today` | `OPERATOR` | Today's check-ins, check-outs, active holds, unknown payments, and monthly collections |
+| `GET` | `/properties?activeOnly=` | `OPERATOR` | List tenant villa and bungalow properties |
+| `POST` | `/properties` | `OPERATOR` | Create a villa or bungalow property |
+| `GET` / `PATCH` | `/properties/{id}` | `OPERATOR` | Retrieve or update property details, rate, deposit ratio, or active state |
+| `GET` | `/properties/{id}/availability?from=&to=` | `OPERATOR` | Query availability calendar (Redis cached with O(1) version invalidation) |
+| `GET` | `/reservations?propertyId=&status=&from=&to=&q=` | `OPERATOR` | Filter and search tenant reservations |
+| `POST` | `/reservations/holds` | `OPERATOR` | Create a timed `HOLD` (`Idempotency-Key` required) |
+| `GET` | `/reservations/{id}` | `OPERATOR` | Retrieve reservation and payment intent history |
+| `PATCH` | `/reservations/{id}/notes` | `OPERATOR` | Update operational guest/housekeeping notes |
+| `POST` | `/reservations/{id}/release-hold` | `OPERATOR` | Manually expire an unpaid `HOLD` when no payment is in flight |
+| `POST` | `/reservations/{id}/payments` | `OPERATOR` | Settle `DEPOSIT` or `REMAINDER` (`Idempotency-Key` required, optional `X-Mock-Bank-Mode`) |
+| `POST` | `/reservations/{id}/cancel` | `OPERATOR` | Cancel before check-in (7-day `Europe/Istanbul` rule, channel-split refunds) |
+| `GET` / `POST` | `/reconciliation/runs` | `OPERATOR` | List runs or execute end-of-day reconciliation (`application/json` or `text/csv`) |
+| `GET` | `/reconciliation/runs/{runId}` | `OPERATOR` | Fetch reconciliation summary and mismatch details |
+| `GET` | `/ledger/trial-balance` | `OPERATOR` | Inspect per-account totals and verify tenant balance |
+| `GET` | `/ledger/entries?limit=` | `OPERATOR` | Inspect recent double-entry journal postings and lines |
+| `GET` | `/owner/overview?month=YYYY-MM&propertyId=` | `OWNER` | Read-only monthly occupancy, day-prorated gross/net revenue, and phone-masked bookings |
+| `GET` | `/public/properties/{slug}?from=&to=` | Public | Shareable villa summary and live availability calendar |
+| `POST` | `/public/properties/{slug}/holds` | Public | Create a 15-minute guest `HOLD` (`Idempotency-Key` required) |
+| `GET` | `/public/reservations/{publicToken}` | Public | Shareable guest reservation status, countdown, IBAN, and cancellation policy |
+
+## Production Compose and Automated Backups
+
+- Copy `.env.example` to `.env` with strong secrets (`POSTGRES_PASSWORD`, `VILLAGOV_JWT_SECRET`, `VILLAGOV_OUTBOX_HMAC_SECRET`, `VILLAGOV_CORS_ALLOWED_ORIGINS`), then start with:
+  ```bash
+  docker compose -f docker-compose.prod.yml up --build -d
+  ```
+- Daily verified PostgreSQL snapshot (`pg_dump -Fc` + `pg_restore --list` TOC verification + 14-day retention pruning):
+  - Linux / Server cron: `./ops/backup-postgres.sh` (restore with `./ops/restore-postgres.sh backups/<file>.dump`)
+  - Windows PowerShell: `.\ops\backup-postgres.ps1`
 
 ## Docs
 

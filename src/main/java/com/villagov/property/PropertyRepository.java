@@ -16,6 +16,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PropertyRepository {
 
+    public record PropertyWithTenant(UUID tenantId, PropertyResponse property) {}
+
     private final JdbcClient jdbc;
 
     public PropertyRepository(JdbcClient jdbc) {
@@ -24,61 +26,105 @@ public class PropertyRepository {
 
     public PropertyResponse insert(
             UUID id,
+            UUID tenantId,
             String code,
+            String slug,
             String name,
             String district,
             int maxGuests,
             BigDecimal nightlyRateTry,
             BigDecimal depositRatio,
+            String description,
+            String coverImageUrl,
             Instant now) {
         jdbc.sql("""
                 INSERT INTO properties (
-                    id, code, name, district, max_guests, nightly_rate_try, deposit_ratio, active, created_at
+                    id, tenant_id, code, slug, name, district, max_guests,
+                    nightly_rate_try, deposit_ratio, active, description, cover_image_url, created_at
                 ) VALUES (
-                    :id, :code, :name, :district, :maxGuests, :rate, :ratio, TRUE, :now
+                    :id, :tenantId, :code, :slug, :name, :district, :maxGuests,
+                    :rate, :ratio, TRUE, :description, :coverUrl, :now
                 )
                 """)
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .param("code", code)
+                .param("slug", slug)
                 .param("name", name)
                 .param("district", district)
                 .param("maxGuests", maxGuests)
                 .param("rate", nightlyRateTry)
                 .param("ratio", depositRatio)
+                .param("description", description)
+                .param("coverUrl", coverImageUrl)
                 .param("now", Timestamp.from(now))
                 .update();
-        return new PropertyResponse(id, code, name, district, maxGuests, nightlyRateTry, depositRatio, true, now);
+        return new PropertyResponse(
+                id,
+                code,
+                slug,
+                name,
+                district,
+                maxGuests,
+                nightlyRateTry,
+                depositRatio,
+                true,
+                description,
+                coverImageUrl,
+                now);
     }
 
-    public Optional<PropertyResponse> findById(UUID id) {
-        return jdbc.sql("""
-                SELECT id, code, name, district, max_guests, nightly_rate_try, deposit_ratio, active, created_at
-                  FROM properties
-                 WHERE id = :id
-                """)
+    public Optional<PropertyResponse> findById(UUID tenantId, UUID id) {
+        return jdbc.sql(baseSelect() + " WHERE id = :id AND tenant_id = :tenantId")
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .query(this::mapProperty)
                 .optional();
     }
 
-    public List<PropertyResponse> findAll(boolean activeOnly) {
-        String sql = """
-                SELECT id, code, name, district, max_guests, nightly_rate_try, deposit_ratio, active, created_at
-                  FROM properties
-                """
-                + (activeOnly ? " WHERE active = TRUE" : "")
+    public Optional<PropertyWithTenant> findActiveBySlug(String slug) {
+        return jdbc.sql(baseSelect() + " WHERE slug = :slug AND active = TRUE")
+                .param("slug", slug)
+                .query((rs, rowNum) -> new PropertyWithTenant(
+                        rs.getObject("tenant_id", UUID.class), mapProperty(rs, rowNum)))
+                .optional();
+    }
+
+    public List<PropertyResponse> findAll(UUID tenantId, boolean activeOnly) {
+        String sql = baseSelect()
+                + " WHERE tenant_id = :tenantId"
+                + (activeOnly ? " AND active = TRUE" : "")
                 + " ORDER BY created_at DESC";
-        return jdbc.sql(sql).query(this::mapProperty).list();
+        return jdbc.sql(sql).param("tenantId", tenantId).query(this::mapProperty).list();
+    }
+
+    public List<PropertyResponse> findAssignedToOwner(UUID tenantId, UUID ownerUserId) {
+        return jdbc.sql("""
+                SELECT p.id, p.tenant_id, p.code, p.slug, p.name, p.district, p.max_guests,
+                       p.nightly_rate_try, p.deposit_ratio, p.active, p.description, p.cover_image_url, p.created_at
+                  FROM properties p
+                  JOIN owner_property_access opa ON opa.property_id = p.id
+                 WHERE p.tenant_id = :tenantId
+                   AND opa.owner_user_id = :ownerId
+                 ORDER BY p.name ASC
+                """)
+                .param("tenantId", tenantId)
+                .param("ownerId", ownerUserId)
+                .query(this::mapProperty)
+                .list();
     }
 
     public PropertyResponse update(
+            UUID tenantId,
             UUID id,
             String name,
             String district,
             int maxGuests,
             BigDecimal nightlyRateTry,
             BigDecimal depositRatio,
-            boolean active) {
+            boolean active,
+            String description,
+            String coverImageUrl) {
         jdbc.sql("""
                 UPDATE properties
                    SET name = :name,
@@ -86,8 +132,10 @@ public class PropertyRepository {
                        max_guests = :maxGuests,
                        nightly_rate_try = :rate,
                        deposit_ratio = :ratio,
-                       active = :active
-                 WHERE id = :id
+                       active = :active,
+                       description = :description,
+                       cover_image_url = :coverUrl
+                 WHERE id = :id AND tenant_id = :tenantId
                 """)
                 .param("name", name)
                 .param("district", district)
@@ -95,9 +143,12 @@ public class PropertyRepository {
                 .param("rate", nightlyRateTry)
                 .param("ratio", depositRatio)
                 .param("active", active)
+                .param("description", description)
+                .param("coverUrl", coverImageUrl)
                 .param("id", id)
+                .param("tenantId", tenantId)
                 .update();
-        return findById(id).orElseThrow();
+        return findById(tenantId, id).orElseThrow();
     }
 
     public List<BookedRange> findActiveRanges(UUID propertyId, LocalDate from, LocalDate to) {
@@ -121,16 +172,27 @@ public class PropertyRepository {
                 .list();
     }
 
+    private String baseSelect() {
+        return """
+                SELECT id, tenant_id, code, slug, name, district, max_guests,
+                       nightly_rate_try, deposit_ratio, active, description, cover_image_url, created_at
+                  FROM properties
+                """;
+    }
+
     private PropertyResponse mapProperty(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
         return new PropertyResponse(
                 rs.getObject("id", UUID.class),
                 rs.getString("code"),
+                rs.getString("slug"),
                 rs.getString("name"),
                 rs.getString("district"),
                 rs.getInt("max_guests"),
                 rs.getBigDecimal("nightly_rate_try"),
                 rs.getBigDecimal("deposit_ratio"),
                 rs.getBoolean("active"),
+                rs.getString("description"),
+                rs.getString("cover_image_url"),
                 rs.getTimestamp("created_at").toInstant());
     }
 }

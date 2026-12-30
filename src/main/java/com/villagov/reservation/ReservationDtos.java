@@ -22,11 +22,27 @@ public final class ReservationDtos {
             @NotNull BookingChannel channel,
             @NotNull LocalDate checkIn,
             @NotNull LocalDate checkOut,
-            @DecimalMin("0.00") @DecimalMax("0.50") BigDecimal agencyCommissionRatio) {}
+            @DecimalMin("0.00") @DecimalMax("0.50") BigDecimal agencyCommissionRatio,
+            @Size(max = 500) String notes) {
+
+        public CreateHoldRequest(
+                UUID propertyId,
+                String guestName,
+                String guestPhone,
+                BookingChannel channel,
+                LocalDate checkIn,
+                LocalDate checkOut,
+                BigDecimal agencyCommissionRatio) {
+            this(propertyId, guestName, guestPhone, channel, checkIn, checkOut, agencyCommissionRatio, null);
+        }
+    }
+
+    public record UpdateReservationNotesRequest(@Size(max = 500) String notes) {}
 
     public record ReservationResponse(
             UUID id,
             UUID propertyId,
+            String publicToken,
             String guestName,
             String guestPhone,
             BookingChannel channel,
@@ -36,6 +52,7 @@ public final class ReservationDtos {
             ReservationStatus status,
             BigDecimal totalAmountTry,
             BigDecimal depositAmountTry,
+            String notes,
             Instant holdExpiresAt,
             Instant createdAt,
             Instant updatedAt) {}

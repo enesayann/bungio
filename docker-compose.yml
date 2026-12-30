@@ -43,6 +43,7 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       VILLAGOV_WORKERS_ENABLED: "true"
+      VILLAGOV_SEED_ENABLED: "true"
     ports:
       - "8080:8080"
     healthcheck:

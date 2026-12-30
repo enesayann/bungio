@@ -1,5 +1,6 @@
 package com.villagov.ledger;
 
+import com.villagov.auth.TenantContext;
 import com.villagov.ledger.LedgerDtos.AccountBalance;
 import com.villagov.ledger.LedgerDtos.JournalEntryResponse;
 import com.villagov.ledger.LedgerDtos.JournalLineView;
@@ -22,7 +23,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Append-only double-entry ledger service.
+ * Append-only double-entry ledger service isolated per tenant.
  * Enforces balanced entries both in Java and via PostgreSQL DEFERRABLE triggers.
  */
 @Service
@@ -39,25 +40,20 @@ public class LedgerService {
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID postEntry(
             String referenceType, UUID referenceId, String description, List<PostingLine> lines) {
-        if (lines == null || lines.size() < 2) {
-            throw new IllegalArgumentException("A double-entry journal requires at least 2 lines.");
-        }
-        BigDecimal totalDebit = BigDecimal.ZERO;
-        BigDecimal totalCredit = BigDecimal.ZERO;
-        for (PostingLine l : lines) {
-            totalDebit = totalDebit.add(l.debitTry().setScale(2, RoundingMode.HALF_UP));
-            totalCredit = totalCredit.add(l.creditTry().setScale(2, RoundingMode.HALF_UP));
-        }
-        if (totalDebit.compareTo(BigDecimal.ZERO) <= 0 || totalDebit.compareTo(totalCredit) != 0) {
-            throw new IllegalArgumentException(
-                    "Unbalanced ledger posting: debit=" + totalDebit + ", credit=" + totalCredit);
-        }
+        validateBalancedLines(lines);
+        return postEntry(TenantContext.requireTenantId(), referenceType, referenceId, description, lines);
+    }
 
-        // Idempotent guard on (reference_type, reference_id)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID postEntry(
+            UUID tenantId, String referenceType, UUID referenceId, String description, List<PostingLine> lines) {
+        validateBalancedLines(lines);
+
         UUID existingId = jdbc.sql("""
                 SELECT id FROM ledger_entries
-                 WHERE reference_type = :refType AND reference_id = :refId
+                 WHERE tenant_id = :tenantId AND reference_type = :refType AND reference_id = :refId
                 """)
+                .param("tenantId", tenantId)
                 .param("refType", referenceType)
                 .param("refId", referenceId)
                 .query(UUID.class)
@@ -72,10 +68,11 @@ public class LedgerService {
         Instant now = clock.instant();
 
         jdbc.sql("""
-                INSERT INTO ledger_entries (id, reference_type, reference_id, description, created_at)
-                VALUES (:id, :refType, :refId, :desc, :now)
+                INSERT INTO ledger_entries (id, tenant_id, reference_type, reference_id, description, created_at)
+                VALUES (:id, :tenantId, :refType, :refId, :desc, :now)
                 """)
                 .param("id", entryId)
+                .param("tenantId", tenantId)
                 .param("refType", referenceType)
                 .param("refId", referenceId)
                 .param("desc", description)
@@ -101,15 +98,34 @@ public class LedgerService {
         return entryId;
     }
 
-    public boolean hasRemainderRevenuePosted(UUID reservationId) {
+    private void validateBalancedLines(List<PostingLine> lines) {
+        if (lines == null || lines.size() < 2) {
+            throw new IllegalArgumentException("A double-entry journal requires at least 2 lines.");
+        }
+        BigDecimal totalDebit = BigDecimal.ZERO;
+        BigDecimal totalCredit = BigDecimal.ZERO;
+        for (PostingLine l : lines) {
+            totalDebit = totalDebit.add(l.debitTry().setScale(2, RoundingMode.HALF_UP));
+            totalCredit = totalCredit.add(l.creditTry().setScale(2, RoundingMode.HALF_UP));
+        }
+        if (totalDebit.compareTo(BigDecimal.ZERO) <= 0 || totalDebit.compareTo(totalCredit) != 0) {
+            throw new IllegalArgumentException(
+                    "Unbalanced ledger posting: debit=" + totalDebit + ", credit=" + totalCredit);
+        }
+    }
+
+    public boolean hasRemainderRevenuePosted(UUID tenantId, UUID reservationId) {
         Integer cnt = jdbc.sql("""
                 SELECT COUNT(*)
                   FROM payment_intents pi
                   JOIN ledger_entries le
-                    ON le.reference_type = 'REMAINDER_PAYMENT'
+                    ON le.tenant_id = pi.tenant_id
+                   AND le.reference_type = 'REMAINDER_PAYMENT'
                    AND le.reference_id = pi.id
-                 WHERE pi.reservation_id = :resId
+                 WHERE pi.tenant_id = :tenantId
+                   AND pi.reservation_id = :resId
                 """)
+                .param("tenantId", tenantId)
                 .param("resId", reservationId)
                 .query(Integer.class)
                 .single();
@@ -117,17 +133,24 @@ public class LedgerService {
     }
 
     public TrialBalanceResponse getTrialBalance() {
+        UUID tenantId = TenantContext.requireTenantId();
         List<AccountBalance> rows = jdbc.sql("""
                 SELECT a.code,
                        a.name,
                        a.account_type,
-                       COALESCE(SUM(l.debit_try), 0.00)  AS total_debit,
-                       COALESCE(SUM(l.credit_try), 0.00) AS total_credit
+                       COALESCE(SUM(tl.debit_try), 0.00)  AS total_debit,
+                       COALESCE(SUM(tl.credit_try), 0.00) AS total_credit
                   FROM ledger_accounts a
-                  LEFT JOIN ledger_lines l ON l.account_id = a.id
+                  LEFT JOIN (
+                      SELECT l.account_id, l.debit_try, l.credit_try
+                        FROM ledger_lines l
+                        JOIN ledger_entries e ON e.id = l.entry_id
+                       WHERE e.tenant_id = :tenantId
+                  ) tl ON tl.account_id = a.id
                  GROUP BY a.id, a.code, a.name, a.account_type
                  ORDER BY a.code
                 """)
+                .param("tenantId", tenantId)
                 .query((rs, rowNum) -> {
                     BigDecimal d = rs.getBigDecimal("total_debit").setScale(2, RoundingMode.HALF_UP);
                     BigDecimal c = rs.getBigDecimal("total_credit").setScale(2, RoundingMode.HALF_UP);
@@ -157,12 +180,14 @@ public class LedgerService {
     }
 
     public List<JournalEntryResponse> listRecentEntries(int limit) {
+        UUID tenantId = TenantContext.requireTenantId();
         int clamped = Math.max(1, Math.min(limit, 200));
         Map<UUID, JournalEntryResponse> byId = new LinkedHashMap<>();
         jdbc.sql("""
                 WITH recent AS (
                     SELECT id, reference_type, reference_id, description, created_at
                       FROM ledger_entries
+                     WHERE tenant_id = :tenantId
                      ORDER BY created_at DESC
                      LIMIT :limit
                 )
@@ -180,6 +205,7 @@ public class LedgerService {
                   JOIN ledger_accounts a ON a.id = l.account_id
                  ORDER BY r.created_at DESC, r.id, l.debit_try DESC, a.code ASC
                 """)
+                .param("tenantId", tenantId)
                 .param("limit", clamped)
                 .query((rs, rowNum) -> {
                     UUID entryId = rs.getObject("entry_id", UUID.class);

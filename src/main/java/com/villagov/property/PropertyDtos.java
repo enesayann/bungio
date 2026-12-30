@@ -23,7 +23,20 @@ public final class PropertyDtos {
             @NotBlank @Size(max = 64) String district,
             @Min(1) @Max(30) int maxGuests,
             @NotNull @DecimalMin("100.00") BigDecimal nightlyRateTry,
-            @DecimalMin("0.05") @DecimalMax("1.00") BigDecimal depositRatio) {}
+            @DecimalMin("0.05") @DecimalMax("1.00") BigDecimal depositRatio,
+            @Size(max = 2000) String description,
+            @Size(max = 500) String coverImageUrl) {
+
+        public CreatePropertyRequest(
+                String code,
+                String name,
+                String district,
+                int maxGuests,
+                BigDecimal nightlyRateTry,
+                BigDecimal depositRatio) {
+            this(code, name, district, maxGuests, nightlyRateTry, depositRatio, null, null);
+        }
+    }
 
     public record UpdatePropertyRequest(
             @Size(min = 1, max = 120) String name,
@@ -31,17 +44,33 @@ public final class PropertyDtos {
             @Min(1) @Max(30) Integer maxGuests,
             @DecimalMin("100.00") BigDecimal nightlyRateTry,
             @DecimalMin("0.05") @DecimalMax("1.00") BigDecimal depositRatio,
-            Boolean active) {}
+            Boolean active,
+            @Size(max = 2000) String description,
+            @Size(max = 500) String coverImageUrl) {
+
+        public UpdatePropertyRequest(
+                String name,
+                String district,
+                Integer maxGuests,
+                BigDecimal nightlyRateTry,
+                BigDecimal depositRatio,
+                Boolean active) {
+            this(name, district, maxGuests, nightlyRateTry, depositRatio, active, null, null);
+        }
+    }
 
     public record PropertyResponse(
             UUID id,
             String code,
+            String slug,
             String name,
             String district,
             int maxGuests,
             BigDecimal nightlyRateTry,
             BigDecimal depositRatio,
             boolean active,
+            String description,
+            String coverImageUrl,
             Instant createdAt) {}
 
     public record BookedRange(LocalDate checkIn, LocalDate checkOut, String status) {}

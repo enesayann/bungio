@@ -1,5 +1,6 @@
 package com.villagov.payment;
 
+import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
 import com.villagov.idempotency.IdempotencyService;
 import com.villagov.idempotency.IdempotencyService.AcquireResult;
@@ -73,6 +74,7 @@ public class PaymentService {
             String idempotencyKey,
             PayReservationRequest req,
             MockBankMode mockBankMode) {
+        UUID tenantId = TenantContext.requireTenantId();
         if (req.kind() == PaymentKind.REFUND) {
             throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
@@ -95,23 +97,19 @@ public class PaymentService {
 
         try {
             if (!req.method().isBankChannel()) {
-                // CASH: settles synchronously in a single DB transaction (including idempotency completion)
                 PaymentResponse response = txTemplate.execute(status -> {
-                    PaymentResponse resp = processCashPayment(reservationId, req);
+                    PaymentResponse resp = processCashPayment(tenantId, reservationId, req);
                     idempotencyService.completeInCurrentTx(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
                     return resp;
                 });
                 return new PaymentOutcome(HttpStatus.OK.value(), response);
             }
 
-            // Bank channel (IBAN / POS): Tx 1 creates PENDING intent (no DB lock during Mock Bank call)
-            PendingSetup setup = txTemplate.execute(status -> createPendingBankIntent(reservationId, req));
+            PendingSetup setup = txTemplate.execute(status -> createPendingBankIntent(tenantId, reservationId, req));
 
-            // External call outside any DB transaction
             GatewayOutcome gatewayOutcome = mockBankGateway.charge(
                     setup.intent().providerTxId(), setup.intent().amountTry(), mockBankMode);
 
-            // Tx 2 finalizes intent, reservation status, ledger, outbox, and idempotency atomically
             return switch (gatewayOutcome) {
                 case SUCCEEDED -> {
                     PaymentResponse resp = txTemplate.execute(status -> {
@@ -153,8 +151,8 @@ public class PaymentService {
         }
     }
 
-    private PaymentResponse processCashPayment(UUID reservationId, PayReservationRequest req) {
-        ReservationResponse res = reservationRepo.findByIdForUpdate(reservationId)
+    private PaymentResponse processCashPayment(UUID tenantId, UUID reservationId, PayReservationRequest req) {
+        ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
@@ -164,6 +162,7 @@ public class PaymentService {
         UUID intentId = UUID.randomUUID();
         PaymentIntentRow intent = intentRepo.insert(
                 intentId,
+                tenantId,
                 reservationId,
                 req.kind(),
                 expectedAmount,
@@ -173,7 +172,7 @@ public class PaymentService {
                 now,
                 now);
 
-        ReservationStatus nextStatus = applyReservationAndLedgerOnSuccess(res, intent, now);
+        ReservationStatus nextStatus = applyReservationAndLedgerOnSuccess(tenantId, res, intent, now);
         availabilityCache.evictProperty(res.propertyId());
         return new PaymentResponse(
                 intent.id(),
@@ -188,8 +187,8 @@ public class PaymentService {
                 "Cash payment settled to CASH_ON_HAND.");
     }
 
-    private PendingSetup createPendingBankIntent(UUID reservationId, PayReservationRequest req) {
-        ReservationResponse res = reservationRepo.findByIdForUpdate(reservationId)
+    private PendingSetup createPendingBankIntent(UUID tenantId, UUID reservationId, PayReservationRequest req) {
+        ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
@@ -200,6 +199,7 @@ public class PaymentService {
         String providerTxId = "VG-" + intentId;
         PaymentIntentRow intent = intentRepo.insert(
                 intentId,
+                tenantId,
                 reservationId,
                 req.kind(),
                 expectedAmount,
@@ -243,7 +243,6 @@ public class PaymentService {
             return expected;
         }
 
-        // REMAINDER
         if (res.status() != ReservationStatus.CONFIRMED) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
@@ -266,13 +265,11 @@ public class PaymentService {
         return expected;
     }
 
-    /**
-     * Finalizes a bank payment that succeeded either synchronously (from PENDING) or via poller (from UNKNOWN).
-     */
     public PaymentResponse finalizeSuccessfulBankPayment(UUID intentId) {
         PaymentIntentRow intent = intentRepo.findByIdForUpdate(intentId)
                 .orElseThrow(() -> new IllegalStateException("PaymentIntent not found: " + intentId));
-        ReservationResponse res = reservationRepo.findByIdForUpdate(intent.reservationId())
+        UUID tenantId = intent.tenantId();
+        ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, intent.reservationId())
                 .orElseThrow(() -> new IllegalStateException("Reservation not found: " + intent.reservationId()));
         Instant now = clock.instant();
 
@@ -299,10 +296,10 @@ public class PaymentService {
                     "Payment intent status changed concurrently: " + intent.id());
         }
 
-        // Terminal-state defense: late bank debit resolved AFTER reservation already EXPIRED or CANCELLED
         if ((intent.kind() == PaymentKind.DEPOSIT || intent.kind() == PaymentKind.REMAINDER)
                 && (res.status() == ReservationStatus.EXPIRED || res.status() == ReservationStatus.CANCELLED)) {
             ledgerService.postEntry(
+                    tenantId,
                     "LATE_DEPOSIT_RECEIPT",
                     intent.id(),
                     "Late bank debit received for " + res.status() + " reservation " + res.id(),
@@ -312,6 +309,7 @@ public class PaymentService {
             UUID refundId = UUID.randomUUID();
             intentRepo.insert(
                     refundId,
+                    tenantId,
                     res.id(),
                     PaymentKind.REFUND,
                     intent.amountTry(),
@@ -320,7 +318,8 @@ public class PaymentService {
                     PaymentStatus.PENDING,
                     null,
                     now);
-            outboxService.enqueue(
+            outboxService.enqueueForTenant(
+                    tenantId,
                     "RESERVATION",
                     res.id(),
                     "LATE_PAYMENT_REFUND_QUEUED",
@@ -342,7 +341,7 @@ public class PaymentService {
                     "Late debit recorded in ledger; automatic refund queued.");
         }
 
-        ReservationStatus nextStatus = applyReservationAndLedgerOnSuccess(res, intent, now);
+        ReservationStatus nextStatus = applyReservationAndLedgerOnSuccess(tenantId, res, intent, now);
         return new PaymentResponse(
                 intent.id(),
                 res.id(),
@@ -357,13 +356,14 @@ public class PaymentService {
     }
 
     private ReservationStatus applyReservationAndLedgerOnSuccess(
-            ReservationResponse res, PaymentIntentRow intent, Instant now) {
+            UUID tenantId, ReservationResponse res, PaymentIntentRow intent, Instant now) {
         LedgerAccountCode assetAccount = intent.method().isBankChannel()
                 ? LedgerAccountCode.BANK_CLEARING
                 : LedgerAccountCode.CASH_ON_HAND;
 
         if (intent.kind() == PaymentKind.DEPOSIT) {
-            int updated = reservationRepo.updateStatus(res.id(), ReservationStatus.HOLD, ReservationStatus.CONFIRMED, now);
+            int updated = reservationRepo.updateStatus(
+                    tenantId, res.id(), ReservationStatus.HOLD, ReservationStatus.CONFIRMED, now);
             if (updated != 1) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
@@ -371,13 +371,15 @@ public class PaymentService {
                         "Reservation could not transition from HOLD to CONFIRMED.");
             }
             ledgerService.postEntry(
+                    tenantId,
                     "DEPOSIT_PAYMENT",
                     intent.id(),
                     "Deposit received for reservation " + res.id(),
                     List.of(
                             PostingLine.debit(assetAccount, intent.amountTry()),
                             PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, intent.amountTry())));
-            outboxService.enqueue(
+            outboxService.enqueueForTenant(
+                    tenantId,
                     "RESERVATION",
                     res.id(),
                     "RESERVATION_CONFIRMED",
@@ -388,9 +390,8 @@ public class PaymentService {
             return ReservationStatus.CONFIRMED;
         }
 
-        // REMAINDER: settle full booking revenue and clear DEPOSIT_LIABILITY
         int updated = reservationRepo.updateStatus(
-                res.id(), ReservationStatus.CONFIRMED, ReservationStatus.PAID_IN_FULL, now);
+                tenantId, res.id(), ReservationStatus.CONFIRMED, ReservationStatus.PAID_IN_FULL, now);
         if (updated != 1) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
@@ -398,6 +399,7 @@ public class PaymentService {
                     "Reservation could not transition from CONFIRMED to PAID_IN_FULL.");
         }
         ledgerService.postEntry(
+                tenantId,
                 "REMAINDER_PAYMENT",
                 intent.id(),
                 "Remainder received & full stay revenue recognized for reservation " + res.id(),
@@ -413,6 +415,7 @@ public class PaymentService {
                     .setScale(2, RoundingMode.HALF_UP);
             if (commission.compareTo(BigDecimal.ZERO) > 0) {
                 ledgerService.postEntry(
+                        tenantId,
                         "AGENCY_COMMISSION_ACCRUAL",
                         res.id(),
                         "Agency commission accrued for reservation " + res.id(),
@@ -422,7 +425,8 @@ public class PaymentService {
             }
         }
 
-        outboxService.enqueue(
+        outboxService.enqueueForTenant(
+                tenantId,
                 "RESERVATION",
                 res.id(),
                 "RESERVATION_PAID_IN_FULL",
@@ -439,7 +443,8 @@ public class PaymentService {
         Instant now = clock.instant();
         intentRepo.transitionStatus(
                 intent.id(), PaymentStatus.PENDING, PaymentStatus.UNKNOWN, null, "Gateway timeout; polling", now);
-        ReservationResponse res = reservationRepo.findById(intent.reservationId()).orElseThrow();
+        ReservationResponse res =
+                reservationRepo.findById(intent.tenantId(), intent.reservationId()).orElseThrow();
         return new PaymentResponse(
                 intent.id(),
                 res.id(),

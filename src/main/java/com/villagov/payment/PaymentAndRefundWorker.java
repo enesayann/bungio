@@ -20,11 +20,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/**
- * Background worker that:
- * 1. Claims and polls Mock Bank for UNKNOWN payment/refund intents via FOR UPDATE SKIP LOCKED leases.
- * 2. Claims and executes queued PENDING bank refunds and posts balanced ledger reversals upon settlement.
- */
 @Component
 public class PaymentAndRefundWorker {
 
@@ -86,7 +81,7 @@ public class PaymentAndRefundWorker {
                 } else {
                     UUID propId = txTemplate.execute(s -> {
                         paymentService.finalizeSuccessfulBankPayment(intent.id());
-                        return reservationRepo.findById(intent.reservationId())
+                        return reservationRepo.findById(intent.tenantId(), intent.reservationId())
                                 .map(ReservationResponse::propertyId)
                                 .orElse(null);
                     });
@@ -150,15 +145,15 @@ public class PaymentAndRefundWorker {
             return;
         }
 
-        // If REMAINDER_PAYMENT was posted on this reservation, revenue sits in BOOKING_REVENUE;
-        // otherwise funds sit in DEPOSIT_LIABILITY (including late bank receipts on EXPIRED/CANCELLED bookings).
-        boolean revenueRecognized = ledgerService.hasRemainderRevenuePosted(refund.reservationId());
+        UUID tenantId = refund.tenantId();
+        boolean revenueRecognized = ledgerService.hasRemainderRevenuePosted(tenantId, refund.reservationId());
 
         LedgerAccountCode sourceAccount = revenueRecognized
                 ? LedgerAccountCode.BOOKING_REVENUE
                 : LedgerAccountCode.DEPOSIT_LIABILITY;
 
         ledgerService.postEntry(
+                tenantId,
                 "REFUND_SETTLEMENT",
                 refund.id(),
                 "Bank refund settled for reservation " + refund.reservationId(),
@@ -166,7 +161,8 @@ public class PaymentAndRefundWorker {
                         PostingLine.debit(sourceAccount, refund.amountTry()),
                         PostingLine.credit(LedgerAccountCode.BANK_CLEARING, refund.amountTry())));
 
-        outboxService.enqueue(
+        outboxService.enqueueForTenant(
+                tenantId,
                 "PAYMENT",
                 refund.id(),
                 "REFUND_SETTLED",

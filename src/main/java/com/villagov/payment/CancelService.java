@@ -1,5 +1,6 @@
 package com.villagov.payment;
 
+import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
 import com.villagov.idempotency.IdempotencyService;
 import com.villagov.idempotency.IdempotencyService.AcquireResult;
@@ -68,6 +69,7 @@ public class CancelService {
     }
 
     public CancelReservationResponse cancel(UUID reservationId, String idempotencyKey) {
+        UUID tenantId = TenantContext.requireTenantId();
         String hash = idempotencyService.hashPayload(Map.of("reservationId", reservationId.toString()));
         AcquireResult acquired = idempotencyService.acquire(SCOPE_CANCEL, idempotencyKey, hash);
         if (acquired.replay()) {
@@ -77,7 +79,7 @@ public class CancelService {
 
         try {
             return txTemplate.execute(status -> {
-                CancelReservationResponse response = executeCancel(reservationId);
+                CancelReservationResponse response = executeCancel(tenantId, reservationId);
                 idempotencyService.completeInCurrentTx(SCOPE_CANCEL, idempotencyKey, HttpStatus.OK.value(), response);
                 return response;
             });
@@ -87,8 +89,8 @@ public class CancelService {
         }
     }
 
-    private CancelReservationResponse executeCancel(UUID reservationId) {
-        ReservationResponse res = reservationRepo.findByIdForUpdate(reservationId)
+    private CancelReservationResponse executeCancel(UUID tenantId, UUID reservationId) {
+        ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
 
@@ -117,7 +119,7 @@ public class CancelService {
 
         Instant now = clock.instant();
         ReservationStatus priorStatus = res.status();
-        int updated = reservationRepo.updateStatus(res.id(), priorStatus, ReservationStatus.CANCELLED, now);
+        int updated = reservationRepo.updateStatus(tenantId, res.id(), priorStatus, ReservationStatus.CANCELLED, now);
         if (updated != 1) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
@@ -125,7 +127,7 @@ public class CancelService {
                     "Reservation state changed concurrently during cancellation.");
         }
 
-        List<PaymentIntentRow> history = intentRepo.findByReservationId(res.id());
+        List<PaymentIntentRow> history = intentRepo.findByReservationId(tenantId, res.id());
         PaymentMethod depositMethod = history.stream()
                 .filter(p -> p.kind() == PaymentKind.DEPOSIT && p.status() == PaymentStatus.SUCCEEDED)
                 .map(PaymentIntentRow::method)
@@ -146,9 +148,9 @@ public class CancelService {
                 : res.depositAmountTry();
         BigDecimal refundAmount = totalPaid.subtract(retainedFee).setScale(2, RoundingMode.HALF_UP);
 
-        // For CONFIRMED with <7 days penalty, immediately recognize the 50% forfeited deposit as revenue
         if (priorStatus == ReservationStatus.CONFIRMED && retainedFee.compareTo(BigDecimal.ZERO) > 0) {
             ledgerService.postEntry(
+                    tenantId,
                     "CANCELLATION_FEE_RECOGNITION",
                     res.id(),
                     "50% deposit cancellation fee recognized for reservation " + res.id(),
@@ -157,7 +159,6 @@ public class CancelService {
                             PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, retainedFee)));
         }
 
-        // Reverse agency commission accrual if reservation was PAID_IN_FULL on AGENCY channel
         if (priorStatus == ReservationStatus.PAID_IN_FULL
                 && res.channel() == BookingChannel.AGENCY
                 && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
@@ -166,6 +167,7 @@ public class CancelService {
                     .setScale(2, RoundingMode.HALF_UP);
             if (commission.compareTo(BigDecimal.ZERO) > 0) {
                 ledgerService.postEntry(
+                        tenantId,
                         "AGENCY_COMMISSION_REVERSAL",
                         res.id(),
                         "Agency commission reversed on cancellation of reservation " + res.id(),
@@ -191,6 +193,7 @@ public class CancelService {
             if (!leg.method().isBankChannel()) {
                 intentRepo.insert(
                         legIntentId,
+                        tenantId,
                         res.id(),
                         PaymentKind.REFUND,
                         leg.amountTry(),
@@ -200,6 +203,7 @@ public class CancelService {
                         now,
                         now);
                 ledgerService.postEntry(
+                        tenantId,
                         "REFUND_SETTLEMENT",
                         legIntentId,
                         "Cash refund settled for cancelled reservation " + res.id(),
@@ -212,6 +216,7 @@ public class CancelService {
             } else {
                 intentRepo.insert(
                         legIntentId,
+                        tenantId,
                         res.id(),
                         PaymentKind.REFUND,
                         leg.amountTry(),
@@ -229,7 +234,8 @@ public class CancelService {
                 ? "NONE"
                 : (hasPendingBankRefund ? PaymentStatus.PENDING.name() : PaymentStatus.SUCCEEDED.name());
 
-        outboxService.enqueue(
+        outboxService.enqueueForTenant(
+                tenantId,
                 "RESERVATION",
                 res.id(),
                 "RESERVATION_CANCELLED",
@@ -252,10 +258,6 @@ public class CancelService {
                 refundStatus);
     }
 
-    /**
-     * Ensures refunds return through the exact payment channels originally collected
-     * so mixed bookings (e.g., CASH deposit + IBAN remainder) never drive CASH_ON_HAND or BANK_CLEARING negative.
-     */
     private List<RefundLeg> buildRefundLegs(
             ReservationResponse res,
             ReservationStatus priorStatus,

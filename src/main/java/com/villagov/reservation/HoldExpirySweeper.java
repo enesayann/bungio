@@ -54,7 +54,8 @@ public class HoldExpirySweeper {
         List<ExpiredHoldRow> expired = txTemplate.execute(status -> {
             List<ExpiredHoldRow> rows = reservationRepository.expireOverdueHolds(now, limit);
             for (ExpiredHoldRow row : rows) {
-                outboxService.enqueue(
+                outboxService.enqueueForTenant(
+                        row.tenantId(),
                         "RESERVATION",
                         row.id(),
                         "RESERVATION_EXPIRED",

@@ -26,9 +26,23 @@ export const options = {
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
 
 export function setup() {
+  const stamp = Date.now().toString();
+  const reg = http.post(
+    `${BASE_URL}/api/v1/auth/register`,
+    JSON.stringify({
+      businessName: `k6 Mixed Flow ${stamp}`,
+      fullName: 'k6 Mixed Operator',
+      email: `k6-mix-${stamp}@villagov.local`,
+      password: 'K6LoadTestPassword1!',
+    }),
+    { headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'k6-mix-auth' } }
+  );
+  check(reg, { 'setup operator registered': (r) => r.status === 201 });
+  const token = reg.json('accessToken');
+
   const properties = [];
   for (let i = 0; i < 10; i++) {
-    const code = `MIX-${Date.now().toString().slice(-5)}-${i}`;
+    const code = `MIX-${stamp.slice(-5)}-${i}`;
     const res = http.post(
       `${BASE_URL}/api/v1/properties`,
       JSON.stringify({
@@ -39,13 +53,19 @@ export function setup() {
         nightlyRateTry: 10000.0,
         depositRatio: 0.3,
       }),
-      { headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'k6-mix-setup' } }
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Client-Id': 'k6-mix-setup',
+        },
+      }
     );
     if (res.status === 201) {
       properties.push(res.json('id'));
     }
   }
-  return { properties };
+  return { properties, token };
 }
 
 function addDays(baseIso, offset) {
@@ -57,7 +77,6 @@ function addDays(baseIso, offset) {
 export default function (data) {
   const propIdx = (__VU - 1) % data.properties.length;
   const propId = data.properties[propIdx];
-  // Strictly disjoint 2-night windows per VU lane on each property (zero accidental date overlaps)
   const vuLaneOnProperty = Math.floor((__VU - 1) / data.properties.length);
   const dayOffset = vuLaneOnProperty * 5000 + __ITER * 3;
   const checkIn = addDays('2027-01-01', dayOffset);
@@ -76,6 +95,7 @@ export default function (data) {
     {
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${data.token}`,
         'Idempotency-Key': `mix-hold-${__VU}-${__ITER}-${Date.now()}`,
         'X-Client-Id': `mix-vu-${__VU}-${__ITER}`,
       },
@@ -94,6 +114,7 @@ export default function (data) {
     {
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${data.token}`,
         'Idempotency-Key': `mix-pay-${__VU}-${__ITER}-${Date.now()}`,
         'X-Client-Id': `mix-vu-${__VU}-${__ITER}`,
       },
@@ -102,7 +123,9 @@ export default function (data) {
   check(payRes, { 'deposit settled': (r) => r.status === 200 });
 }
 
-export function teardown() {
-  const tb = http.get(`${BASE_URL}/api/v1/ledger/trial-balance`);
+export function teardown(data) {
+  const tb = http.get(`${BASE_URL}/api/v1/ledger/trial-balance`, {
+    headers: { Authorization: `Bearer ${data.token}` },
+  });
   check(tb, { 'trial balance globally balanced': (r) => r.status === 200 && r.json('balanced') === true });
 }
