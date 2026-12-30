@@ -2,94 +2,39 @@
 
 import { useState } from "react";
 import { Bookmark, Plus, RotateCcw, Search, X } from "lucide-react";
+import {
+  BUILTIN_PRESETS,
+  EMPTY_FILTERS,
+  hasActiveFilters,
+  readCustomPresets,
+  writeCustomPresets,
+  type CalendarFilters,
+  type SavedFilterPreset,
+} from "@/lib/filters";
 import type { BookingChannel, ReservationStatus } from "@/lib/types";
 
-export interface CalendarFilters {
-  query: string;
-  channel: "" | BookingChannel;
-  status: "" | ReservationStatus;
-  onlyWithGap: boolean;
-  onlyPendingHold: boolean;
-  minGuests: number;
-}
-
-export const EMPTY_FILTERS: CalendarFilters = {
-  query: "",
-  channel: "",
-  status: "",
-  onlyWithGap: false,
-  onlyPendingHold: false,
-  minGuests: 0,
-};
-
-interface SavedFilterPreset {
-  id: string;
-  name: string;
-  filters: CalendarFilters;
-  builtIn?: boolean;
-}
-
-const STORAGE_KEY = "villagov_saved_filters";
-
-const BUILTIN_PRESETS: SavedFilterPreset[] = [
-  {
-    id: "builtin-gap",
-    name: "Boşluğu olanlar",
-    builtIn: true,
-    filters: { ...EMPTY_FILTERS, onlyWithGap: true },
-  },
-  {
-    id: "builtin-hold",
-    name: "Kapora bekleyenler",
-    builtIn: true,
-    filters: { ...EMPTY_FILTERS, onlyPendingHold: true, status: "HOLD" },
-  },
-];
-
-function readCustomPresets(): SavedFilterPreset[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as SavedFilterPreset[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-interface CalendarFilterBarProps {
+interface DesktopFilterBarProps {
   filters: CalendarFilters;
   totalProperties: number;
   visibleProperties: number;
   onChange: (next: CalendarFilters) => void;
 }
 
-export function CalendarFilterBar({
+export function DesktopFilterBar({
   filters,
   totalProperties,
   visibleProperties,
   onChange,
-}: CalendarFilterBarProps) {
+}: DesktopFilterBarProps) {
   const [customPresets, setCustomPresets] = useState<SavedFilterPreset[]>(() => readCustomPresets());
   const [saving, setSaving] = useState(false);
   const [presetName, setPresetName] = useState("");
 
-  const hasActiveFilter =
-    Boolean(filters.query.trim()) ||
-    Boolean(filters.channel) ||
-    Boolean(filters.status) ||
-    filters.onlyWithGap ||
-    filters.onlyPendingHold ||
-    filters.minGuests > 0;
+  const hasActiveFilter = hasActiveFilters(filters);
 
   function persistPresets(next: SavedFilterPreset[]) {
     setCustomPresets(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors
-    }
+    writeCustomPresets(next);
   }
 
   function handleSavePreset(e: React.FormEvent) {

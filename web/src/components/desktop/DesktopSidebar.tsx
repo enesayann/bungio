@@ -10,15 +10,15 @@ import {
   Settings,
 } from "lucide-react";
 
-interface AppSidebarProps {
+interface DesktopSidebarProps {
   onOpenManage: () => void;
   onOpenFinder: () => void;
   onLogout: () => void;
 }
 
-export function AppSidebar({ onOpenManage, onOpenFinder, onLogout }: AppSidebarProps) {
+export function DesktopSidebar({ onOpenManage, onOpenFinder, onLogout }: DesktopSidebarProps) {
   return (
-    <aside className="hidden lg:flex flex-col w-[204px] shrink-0 bg-white border-r border-[#e7e5e4] sticky top-0 h-dvh px-3 py-4">
+    <aside className="flex flex-col w-[204px] shrink-0 bg-white border-r border-[#e7e5e4] sticky top-0 h-dvh px-3 py-4">
       <div className="px-2.5 pb-4 mb-2 border-b border-[#e7e5e4]">
         <div className="text-xl font-extrabold text-[#14532d] tracking-tight">Villagov</div>
         <div className="text-[11px] text-[#57534e] mt-0.5">İşletmeci Paneli</div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { LogOut } from "lucide-react";
 import { BottomSheet } from "@/components/BottomSheet";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { formatTry } from "@/lib/format";
@@ -12,6 +13,7 @@ interface ManageEntitiesSheetProps {
   properties: Property[];
   onClose: () => void;
   onSaved: (message: string) => Promise<void>;
+  onLogout?: () => void;
 }
 
 export function ManageEntitiesSheet({
@@ -20,6 +22,7 @@ export function ManageEntitiesSheet({
   properties,
   onClose,
   onSaved,
+  onLogout,
 }: ManageEntitiesSheetProps) {
   const [tab, setTab] = useState<"business" | "property">("business");
   const [busy, setBusy] = useState(false);
@@ -374,6 +377,19 @@ export function ManageEntitiesSheet({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {onLogout && (
+        <div className="lg:hidden mt-5 pt-4 border-t border-[#e7e5e4]">
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full min-h-[44px] px-3 rounded-md border border-[#d6d3d1] bg-white hover:bg-[#f5f5f4] flex items-center justify-center gap-2 text-sm font-semibold text-[#44403c]"
+          >
+            <LogOut size={16} />
+            <span>Çıkış Yap</span>
+          </button>
         </div>
       )}
     </BottomSheet>

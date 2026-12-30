@@ -12,19 +12,17 @@ import {
   todayIstanbul,
 } from "@/lib/dates";
 import { channelShortTr, shortGuestName, statusMarkerTr } from "@/lib/format";
-import type { MoveOptionsResponse, Property, Reservation } from "@/lib/types";
+import type { MoveContext } from "@/hooks/useOperatorCalendar";
+import type { Property, Reservation } from "@/lib/types";
 
-interface TimelineCalendarProps {
+interface DesktopTimelineCalendarProps {
   fromDate: string;
   dayCount: 14 | 30;
   density: "compact" | "comfortable";
   properties: Property[];
   reservations: Reservation[];
   selectedReservationId: string | null;
-  moveContext: {
-    reservation: Reservation;
-    options: MoveOptionsResponse;
-  } | null;
+  moveContext: MoveContext | null;
   onShiftWindow: (deltaDays: number) => void;
   onJumpDate: (ymd: string) => void;
   onChangeDayCount: (days: 14 | 30) => void;
@@ -36,7 +34,7 @@ interface TimelineCalendarProps {
   onCancelMoveMode: () => void;
 }
 
-export function TimelineCalendar({
+export function DesktopTimelineCalendar({
   fromDate,
   dayCount,
   density,
@@ -53,7 +51,7 @@ export function TimelineCalendar({
   onTapReservation,
   onSelectMoveTarget,
   onCancelMoveMode,
-}: TimelineCalendarProps) {
+}: DesktopTimelineCalendarProps) {
   const days = dateSequence(fromDate, dayCount);
   const today = todayIstanbul();
   const parsedFrom = parseYmd(fromDate);
@@ -62,10 +60,7 @@ export function TimelineCalendar({
   const eligibleIds = new Set(moveContext?.options.options.map((o) => o.propertyId) ?? []);
 
   const rowHeightClass = density === "compact" ? "h-[40px]" : "h-[52px]";
-  const dayWidthClass =
-    dayCount === 14
-      ? "w-[56px] sm:w-[68px] shrink-0"
-      : "w-[40px] sm:w-[44px] shrink-0";
+  const dayWidthClass = dayCount === 14 ? "w-[68px] shrink-0" : "w-[44px] shrink-0";
 
   return (
     <section className="bg-white border border-[#e7e5e4] rounded-lg overflow-hidden">
@@ -140,7 +135,7 @@ export function TimelineCalendar({
           <button
             type="button"
             onClick={() => onChangeDensity(density === "compact" ? "comfortable" : "compact")}
-            className="hidden sm:inline-flex min-h-[40px] px-2.5 items-center rounded-md border border-[#d6d3d1] bg-white hover:bg-[#f5f5f4] text-xs font-semibold text-[#44403c]"
+            className="inline-flex min-h-[40px] px-2.5 items-center rounded-md border border-[#d6d3d1] bg-white hover:bg-[#f5f5f4] text-xs font-semibold text-[#44403c]"
           >
             {density === "compact" ? "Rahat görünüm" : "Sıkışık (20 villa)"}
           </button>
@@ -160,7 +155,7 @@ export function TimelineCalendar({
       {moveContext && (
         <div className="flex items-center justify-between gap-2 px-3 py-2 bg-green-50 border-b border-green-600">
           <p className="text-xs font-semibold text-green-900">
-            Taşıma modu: Yeşil çerçeveli boşluğa dokunun ({moveContext.reservation.guestName}).
+            Taşıma modu: Yeşil çerçeveli boşluğa tıklayın ({moveContext.reservation.guestName}).
           </p>
           <button
             type="button"
@@ -183,7 +178,7 @@ export function TimelineCalendar({
           <div className="w-max min-w-full flex flex-col">
             {/* Header Row */}
             <div className="flex border-b border-[#e7e5e4] bg-[#f5f5f4]">
-              <div className="sticky left-0 z-30 w-[116px] min-w-[116px] sm:w-[172px] sm:min-w-[172px] bg-[#f5f5f4] border-r border-[#e7e5e4] px-2.5 py-2 flex items-center text-[11px] font-bold text-[#1c1917] shrink-0">
+              <div className="sticky left-0 z-30 w-[172px] min-w-[172px] bg-[#f5f5f4] border-r border-[#e7e5e4] px-2.5 py-2 flex items-center text-[11px] font-bold text-[#1c1917] shrink-0">
                 Bungalov / Villa
               </div>
               <div className="flex">
@@ -220,7 +215,6 @@ export function TimelineCalendar({
               const isMoveSource = moveContext ? prop.id === moveContext.reservation.propertyId : false;
               const dimRow = Boolean(moveContext && !isMoveEligible && !isMoveSource);
 
-              // Compute target move bar position
               const moveTargetBar = (() => {
                 if (!moveContext || !isMoveEligible) return null;
                 const sIdx = diffDays(fromDate, moveContext.reservation.checkIn);
@@ -238,9 +232,8 @@ export function TimelineCalendar({
 
               return (
                 <div key={prop.id} className={`flex border-b border-[#e7e5e4] ${rowHeightClass}`}>
-                  {/* Sticky solid left villa column — zero bleed-through */}
                   <div
-                    className={`sticky left-0 z-20 w-[116px] min-w-[116px] sm:w-[172px] sm:min-w-[172px] border-r px-2.5 flex flex-col justify-center shrink-0 ${
+                    className={`sticky left-0 z-20 w-[172px] min-w-[172px] border-r px-2.5 flex flex-col justify-center shrink-0 ${
                       isMoveEligible
                         ? "bg-green-50 border-green-600"
                         : dimRow
@@ -249,14 +242,14 @@ export function TimelineCalendar({
                     }`}
                   >
                     <div
-                      className={`text-[11px] sm:text-xs font-bold leading-tight truncate ${
+                      className={`text-xs font-bold leading-tight truncate ${
                         dimRow ? "text-[#a8a29e]" : "text-[#1c1917]"
                       }`}
                     >
                       {prop.name}
                     </div>
                     <div
-                      className={`text-[9px] sm:text-[10px] truncate ${
+                      className={`text-[10px] truncate ${
                         dimRow ? "text-[#d6d3d1]" : "text-[#78716c]"
                       }`}
                     >
@@ -264,7 +257,6 @@ export function TimelineCalendar({
                     </div>
                   </div>
 
-                  {/* Relative day cells + continuous overlaid Gantt bars */}
                   <div className={`relative flex overflow-hidden ${dimRow ? "opacity-35" : ""}`}>
                     {days.map((day) => {
                       const wk = isWeekend(day);
@@ -285,7 +277,6 @@ export function TimelineCalendar({
                       );
                     })}
 
-                    {/* Continuous half-day reservation bars */}
                     {propRes.map((res) => {
                       const sIdx = diffDays(fromDate, res.checkIn);
                       const eIdx = diffDays(fromDate, res.checkOut);
@@ -330,12 +321,12 @@ export function TimelineCalendar({
                             isSelected ? "ring-2 ring-[#1c1917] ring-offset-1" : "hover:brightness-95"
                           }`}
                         >
-                          <span className="text-[10px] sm:text-[11px] font-bold truncate">
+                          <span className="text-[11px] font-bold truncate">
                             {shortGuestName(res.guestName)}
                           </span>
                           {dayCount === 14 && (
                             <span
-                              className={`hidden sm:inline-block text-[9px] font-bold px-1 rounded-sm shrink-0 ${
+                              className={`inline-block text-[9px] font-bold px-1 rounded-sm shrink-0 ${
                                 res.status === "HOLD"
                                   ? "bg-[#ca8a04]/20 text-[#713f12]"
                                   : "bg-white/20 text-white"
@@ -348,7 +339,6 @@ export function TimelineCalendar({
                       );
                     })}
 
-                    {/* Move target dashed green bar */}
                     {moveTargetBar && (
                       <button
                         type="button"
@@ -360,7 +350,7 @@ export function TimelineCalendar({
                           left: `calc(${moveTargetBar.leftPct}% + 2px)`,
                           width: `calc(${moveTargetBar.widthPct}% - 4px)`,
                         }}
-                        className="absolute top-1 bottom-1 z-20 rounded-[5px] border-2 border-dashed border-green-600 bg-green-100 hover:bg-green-200 text-green-900 text-[10px] sm:text-[11px] font-bold flex items-center justify-center px-1 whitespace-nowrap overflow-hidden"
+                        className="absolute top-1 bottom-1 z-20 rounded-[5px] border-2 border-dashed border-green-600 bg-green-100 hover:bg-green-200 text-green-900 text-[11px] font-bold flex items-center justify-center px-1 whitespace-nowrap overflow-hidden"
                       >
                         Buraya taşı
                       </button>
