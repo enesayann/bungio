@@ -197,27 +197,6 @@ public class PublicBookingController {
         }
 
         PropertyWithTenant pwt = propertyService.getActiveBySlugOrThrow(slug);
-
-        int activeOnProperty = reservationRepository.countActiveHoldsForPropertyByPhone(
-                pwt.tenantId(), pwt.property().id(), last10Digits, now);
-        if (activeOnProperty >= maxActiveHoldsPerPropertyPhone) {
-            throw new ApiException(
-                    HttpStatus.TOO_MANY_REQUESTS,
-                    "ACTIVE_HOLD_LIMIT_REACHED",
-                    "You already have an active unpaid hold for this property. Please wait until it expires or contact the host.",
-                    60);
-        }
-
-        int activeOnTenant = reservationRepository.countActiveHoldsForTenantByPhone(
-                pwt.tenantId(), last10Digits, now);
-        if (activeOnTenant >= maxActiveHoldsPerTenantPhone) {
-            throw new ApiException(
-                    HttpStatus.TOO_MANY_REQUESTS,
-                    "ACTIVE_HOLD_LIMIT_REACHED",
-                    "Too many active unpaid holds for this phone number. Please complete payment or wait until existing holds expire.",
-                    60);
-        }
-
         CreateHoldRequest internalReq = new CreateHoldRequest(
                 pwt.property().id(),
                 request.guestName(),
@@ -227,9 +206,11 @@ public class PublicBookingController {
                 request.checkOut(),
                 null,
                 request.notes());
+        ReservationService.PublicPhoneLimit phoneLimit = new ReservationService.PublicPhoneLimit(
+                last10Digits, maxActiveHoldsPerPropertyPhone, maxActiveHoldsPerTenantPhone);
 
         HoldOutcome outcome = TenantContext.withTenant(
-                pwt.tenantId(), () -> reservationService.createHold(idempotencyKey, internalReq));
+                pwt.tenantId(), () -> reservationService.createHold(idempotencyKey, internalReq, phoneLimit));
 
         TenantProfile tenant = authService.getTenantById(pwt.tenantId());
         PublicReservationView view = toPublicView(outcome.body(), pwt.property(), tenant);

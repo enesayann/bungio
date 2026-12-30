@@ -44,16 +44,19 @@ public class AuthService {
     private final JdbcClient jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final TokenStateService tokenStateService;
     private final Clock clock;
 
     public AuthService(
             JdbcClient jdbc,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
+            TokenStateService tokenStateService,
             Clock clock) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.tokenStateService = tokenStateService;
         this.clock = clock;
     }
 
@@ -148,6 +151,7 @@ public class AuthService {
                 .param("hash", passwordEncoder.encode(req.newPassword()))
                 .param("id", p.userId())
                 .update();
+        tokenStateService.evictAfterCommit(p.userId());
     }
 
     public TenantProfile getCurrentTenant() {

@@ -73,7 +73,13 @@ public class ReservationService {
 
     public record HoldOutcome(int httpStatus, ReservationResponse body) {}
 
+    public record PublicPhoneLimit(String last10Digits, int maxPerProperty, int maxPerTenant) {}
+
     public HoldOutcome createHold(String idempotencyKey, CreateHoldRequest req) {
+        return createHold(idempotencyKey, req, null);
+    }
+
+    public HoldOutcome createHold(String idempotencyKey, CreateHoldRequest req, PublicPhoneLimit phoneLimit) {
         UUID tenantId = TenantContext.requireTenantId();
         LocalDate todayIstanbul = LocalDate.ofInstant(clock.instant(), businessZoneId);
         if (req.checkIn().isBefore(todayIstanbul)) {
@@ -100,7 +106,34 @@ public class ReservationService {
 
         try {
             ReservationResponse created = txTemplate.execute(status -> {
+                if (phoneLimit != null) {
+                    // Consistent lock order: phone lock before property lock to avoid cross-property deadlocks
+                    reservationRepository.lockTenantPhoneForHold(tenantId, phoneLimit.last10Digits());
+                }
                 reservationRepository.lockPropertyForBooking(req.propertyId());
+
+                Instant now = clock.instant();
+                if (phoneLimit != null) {
+                    int activeOnProperty = reservationRepository.countActiveHoldsForPropertyByPhone(
+                            tenantId, req.propertyId(), phoneLimit.last10Digits(), now);
+                    if (activeOnProperty >= phoneLimit.maxPerProperty()) {
+                        throw new ApiException(
+                                HttpStatus.TOO_MANY_REQUESTS,
+                                "ACTIVE_HOLD_LIMIT_REACHED",
+                                "You already have an active unpaid hold for this property. Please wait until it expires or contact the host.",
+                                60);
+                    }
+                    int activeOnTenant = reservationRepository.countActiveHoldsForTenantByPhone(
+                            tenantId, phoneLimit.last10Digits(), now);
+                    if (activeOnTenant >= phoneLimit.maxPerTenant()) {
+                        throw new ApiException(
+                                HttpStatus.TOO_MANY_REQUESTS,
+                                "ACTIVE_HOLD_LIMIT_REACHED",
+                                "Too many active unpaid holds for this phone number. Please complete payment or wait until existing holds expire.",
+                                60);
+                    }
+                }
+
                 PropertyResponse prop = propertyService.getOrThrow(req.propertyId());
                 if (!prop.active()) {
                     throw new ApiException(
@@ -117,7 +150,6 @@ public class ReservationService {
                                 : new BigDecimal("0.10"))
                         : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
-                Instant now = clock.instant();
                 Instant expiresAt = now.plus(holdTtlMinutes, ChronoUnit.MINUTES);
                 UUID reservationId = UUID.randomUUID();
                 String publicToken = generatePublicToken();

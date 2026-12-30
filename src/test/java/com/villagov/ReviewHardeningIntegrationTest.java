@@ -35,8 +35,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -137,9 +142,9 @@ class ReviewHardeningIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void rateLimitInterceptor_ignoresSpoofedClientId_andHonorsTrustedProxyOnly() {
+    void rateLimitInterceptor_ignoresSpoofedClientId_andHonorsTrustedProxyRightToLeft() {
         RedisRateLimiter limiter = new RedisRateLimiter(redisTemplate, Clock.systemUTC(), true, 10);
-        RateLimitInterceptor interceptor = new RateLimitInterceptor(limiter, 10, 2, 2, "10.0.0.10");
+        RateLimitInterceptor interceptor = new RateLimitInterceptor(limiter, 10, 2, 10, 2, "10.0.0.10");
 
         String untrustedIp = "198.51.100." + ((int) (System.nanoTime() % 200) + 1);
         for (int i = 0; i < 2; i++) {
@@ -158,27 +163,121 @@ class ReviewHardeningIntegrationTest extends AbstractIntegrationTest {
                 .extracting("code")
                 .isEqualTo("RATE_LIMIT_EXCEEDED");
 
-        // Trusted proxy forwards distinct client IPs -> separate buckets
-        String forwardedA = "203.0.113.201";
-        String forwardedB = "203.0.113.202";
+        // Trusted proxy appends real client IP on the right: client-spoofed leftmost entries MUST be ignored
+        String realClient = "203.0.113.55";
         for (int i = 0; i < 2; i++) {
-            MockHttpServletRequest reqA = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-            reqA.setRemoteAddr("10.0.0.10");
-            reqA.addHeader("X-Forwarded-For", forwardedA + ", 10.0.0.10");
-            assertThat(interceptor.preHandle(reqA, new MockHttpServletResponse(), new Object())).isTrue();
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+            req.setRemoteAddr("10.0.0.10");
+            req.addHeader("X-Forwarded-For", "1.2.3." + i + ", " + realClient);
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
         }
-        MockHttpServletRequest reqB = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        reqB.setRemoteAddr("10.0.0.10");
-        reqB.addHeader("X-Forwarded-For", forwardedB + ", 10.0.0.10");
-        assertThat(interceptor.preHandle(reqB, new MockHttpServletResponse(), new Object())).isTrue();
-
-        MockHttpServletRequest reqABlocked = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        reqABlocked.setRemoteAddr("10.0.0.10");
-        reqABlocked.addHeader("X-Forwarded-For", forwardedA);
-        assertThatThrownBy(() -> interceptor.preHandle(reqABlocked, new MockHttpServletResponse(), new Object()))
+        MockHttpServletRequest spoofLeftBlocked = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        spoofLeftBlocked.setRemoteAddr("10.0.0.10");
+        spoofLeftBlocked.addHeader("X-Forwarded-For", "9.9.9.9, " + realClient);
+        assertThatThrownBy(() -> interceptor.preHandle(spoofLeftBlocked, new MockHttpServletResponse(), new Object()))
                 .isInstanceOf(ApiException.class)
                 .extracting("code")
                 .isEqualTo("RATE_LIMIT_EXCEEDED");
+
+        // Trusted proxy forwards distinct real client IPs -> separate buckets
+        MockHttpServletRequest otherRealClient = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        otherRealClient.setRemoteAddr("10.0.0.10");
+        otherRealClient.addHeader("X-Forwarded-For", "1.2.3.4, 203.0.113.202");
+        assertThat(interceptor.preHandle(otherRealClient, new MockHttpServletResponse(), new Object())).isTrue();
+
+        // Dedicated hourly cap on public hold POST works independently of per-minute browsing cap
+        String holdClient = "203.0.113.240";
+        for (int i = 0; i < 2; i++) {
+            MockHttpServletRequest holdReq =
+                    new MockHttpServletRequest("POST", "/api/v1/public/properties/demo-villa/holds");
+            holdReq.setRemoteAddr("10.0.0.10");
+            holdReq.addHeader("X-Forwarded-For", "5.5.5." + i + ", " + holdClient);
+            assertThat(interceptor.preHandle(holdReq, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+        MockHttpServletRequest holdBlocked =
+                new MockHttpServletRequest("POST", "/api/v1/public/properties/demo-villa/holds");
+        holdBlocked.setRemoteAddr("10.0.0.10");
+        holdBlocked.addHeader("X-Forwarded-For", "7.7.7.7, " + holdClient);
+        assertThatThrownBy(() -> interceptor.preHandle(holdBlocked, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code")
+                .isEqualTo("RATE_LIMIT_EXCEEDED");
+    }
+
+    @Test
+    void publicHoldIdempotentRetry_replays201InsteadOf429_andConcurrentSamePhoneRequestsAllowOnlyOne()
+            throws Exception {
+        PropertyResponse prop = createProperty("PUBR-" + UUID.randomUUID().toString().substring(0, 8));
+        LocalDate today = LocalDate.now(ISTANBUL);
+
+        // 1. Mobile retry with identical Idempotency-Key replays 201 + exact same publicToken (NOT 429)
+        String retryPhone = "+90533" + String.format("%07d", (int) (Math.abs(System.nanoTime()) % 9_000_000L));
+        String sharedKey = "retry-key-" + UUID.randomUUID();
+        PublicCreateHoldRequest retryReq = new PublicCreateHoldRequest(
+                "Retry Misafir", retryPhone, today.plusDays(10), today.plusDays(12), "Mobil deneme");
+
+        HttpHeaders h1 = new HttpHeaders();
+        h1.set("X-Test-Anonymous", "true");
+        h1.set("Idempotency-Key", sharedKey);
+        ResponseEntity<PublicReservationView> first = rest.postForEntity(
+                "/api/v1/public/properties/{slug}/holds",
+                new HttpEntity<>(retryReq, h1),
+                PublicReservationView.class,
+                prop.slug());
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        ResponseEntity<PublicReservationView> replay = rest.postForEntity(
+                "/api/v1/public/properties/{slug}/holds",
+                new HttpEntity<>(retryReq, h1),
+                PublicReservationView.class,
+                prop.slug());
+        assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(replay.getBody().publicToken()).isEqualTo(first.getBody().publicToken());
+
+        // 2. 10 concurrent non-overlapping holds with DIFFERENT Idempotency-Keys and SAME phone -> 1x 201, 9x 429
+        PropertyResponse prop2 = createProperty("PUBC-" + UUID.randomUUID().toString().substring(0, 8));
+        String racePhone = "+90535" + String.format("%07d", (int) (Math.abs(System.nanoTime() + 7) % 9_000_000L));
+        int threads = 10;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> results = new ArrayList<>();
+
+        for (int i = 0; i < threads; i++) {
+            final int idx = i;
+            results.add(pool.submit(() -> {
+                ready.countDown();
+                start.await();
+                HttpHeaders rh = new HttpHeaders();
+                rh.set("X-Test-Anonymous", "true");
+                rh.set("Idempotency-Key", "phone-race-" + UUID.randomUUID());
+                LocalDate in = today.plusDays(15 + idx * 3L);
+                ResponseEntity<String> r = rest.postForEntity(
+                        "/api/v1/public/properties/{slug}/holds",
+                        new HttpEntity<>(new PublicCreateHoldRequest(
+                                "Race " + idx, racePhone, in, in.plusDays(2), null), rh),
+                        String.class,
+                        prop2.slug());
+                return r.getStatusCode().value();
+            }));
+        }
+        ready.await();
+        start.countDown();
+
+        int created = 0;
+        int rateLimited = 0;
+        for (Future<Integer> f : results) {
+            int code = f.get();
+            if (code == 201) {
+                created++;
+            } else if (code == 429) {
+                rateLimited++;
+            }
+        }
+        pool.shutdown();
+
+        assertThat(created).isEqualTo(1);
+        assertThat(rateLimited).isEqualTo(threads - 1);
     }
 
     @Test

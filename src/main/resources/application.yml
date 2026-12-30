@@ -56,6 +56,7 @@ villagov:
     requests-per-minute: ${VILLAGOV_RATE_LIMIT_RPM:120}
     auth-requests-per-minute: ${VILLAGOV_RATE_LIMIT_AUTH_RPM:20}
     public-requests-per-minute: ${VILLAGOV_RATE_LIMIT_PUBLIC_RPM:30}
+    public-holds-per-hour: ${VILLAGOV_RATE_LIMIT_PUBLIC_HOLDS_PER_HOUR:5}
     trusted-proxies: ${VILLAGOV_TRUSTED_PROXIES:}
   outbox:
     lease-seconds: 30

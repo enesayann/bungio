@@ -35,6 +35,18 @@ public class ReservationRepository {
                 .optional();
     }
 
+    /**
+     * Transaction-scoped advisory lock per (tenant, normalized phone) so concurrent public hold
+     * requests using different Idempotency-Keys cannot race past the active hold limit.
+     * Always acquire this BEFORE lockPropertyForBooking to keep lock ordering deadlock-free.
+     */
+    public void lockTenantPhoneForHold(UUID tenantId, String last10Digits) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+                .param("key", "hold-phone:" + tenantId + ":" + last10Digits)
+                .query(Object.class)
+                .optional();
+    }
+
     public ReservationResponse insertHold(
             UUID id,
             UUID tenantId,

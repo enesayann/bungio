@@ -34,21 +34,26 @@ public class RedisRateLimiter {
     }
 
     public boolean allow(String clientKey) {
-        return allow(clientKey, requestsPerMinute);
+        return allowWindow(clientKey, requestsPerMinute, Duration.ofMinutes(1));
     }
 
     public boolean allow(String clientKey, int limitPerMinute) {
+        return allowWindow(clientKey, limitPerMinute, Duration.ofMinutes(1));
+    }
+
+    public boolean allowWindow(String clientKey, int limit, Duration window) {
         if (!enabled) {
             return true;
         }
-        long minuteBucket = clock.instant().getEpochSecond() / 60;
-        String key = "villagov:rl:" + clientKey + ":" + minuteBucket;
+        long windowSeconds = Math.max(1L, window.toSeconds());
+        long bucket = clock.instant().getEpochSecond() / windowSeconds;
+        String key = "villagov:rl:" + windowSeconds + "s:" + clientKey + ":" + bucket;
         try {
             Long count = redis.opsForValue().increment(key);
             if (count != null && count == 1L) {
-                redis.expire(key, Duration.ofSeconds(65));
+                redis.expire(key, Duration.ofSeconds(windowSeconds + 5));
             }
-            return count == null || count <= limitPerMinute;
+            return count == null || count <= limit;
         } catch (Exception ex) {
             log.warn("Redis rate limiter unavailable, failing open: {}", ex.getMessage());
             return true;

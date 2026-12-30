@@ -1,6 +1,6 @@
 # k6 Load and Contention Benchmark Report
 
-Measured locally against the full Docker Compose stack (`villagov-api` on Java 21 / Spring Boot 3.4.5, `postgres:16-alpine`, `redis:7-alpine`) with `grafana/k6` running on the shared `villagov_default` bridge network (`BASE_URL=http://villagov-api:8080`).
+Measured locally against the full Docker Compose stack (`villagov-api` on Java 21 / Spring Boot 3.4.5 with JWT auth and Redis `TokenStateService`, `postgres:16-alpine`, `redis:7-alpine`) with `grafana/k6` running on the shared `villagov_default` bridge network (`BASE_URL=http://villagov-api:8080`, `VILLAGOV_RATE_LIMIT_ENABLED=false`, `VILLAGOV_SEED_ENABLED=false`).
 
 ## 1. Peak Weekend Contention (`k6/peak_weekend_contention.js`)
 
@@ -10,13 +10,16 @@ Measured locally against the full Docker Compose stack (`villagov-api` on Java 2
 |---|---|---|---|
 | Holds created (`201 Created`) | `1` | `count == 1` | Pass |
 | Overlap conflicts (`409 DATE_RANGE_UNAVAILABLE`) | `99` | `count == 99` | Pass |
-| Unexpected HTTP failures | `0.00%` (`0 / 101`) | `rate == 0` | Pass |
-| Checks passed | `100.00%` (`101 / 101`) | — | Pass |
-| Latency (`min` / `med` / `avg`) | `121.81 ms` / `273.53 ms` / `268.50 ms` | — | — |
-| Latency (`p90` / `p95` / `max`) | `311.99 ms` / `319.09 ms` / `323.48 ms` | `p(95) < 500 ms` | Pass |
-| Wall time / throughput | `0.5 s` / `212.90 req/s` | — | — |
+| Unexpected HTTP failures | `0.00%` (`0 / 102`) | `rate == 0` | Pass |
+| Checks passed | `100.00%` (`102 / 102`) | — | Pass |
+| Latency (`min` / `med` / `avg`) | `89.59 ms` / `395.58 ms` / `384.54 ms` | — | — |
+| Latency (`p90` / `p95` / `max`) | `443.62 ms` / `449.42 ms` / `467.48 ms` | `p(95) < 500 ms` | Pass |
+| Wall time / throughput | `0.8 s` (`0.5 s` scenario) / `129.12 req/s` | — | — |
+| Exit code | `0` | `0` | Pass |
 
-**Engineering note:** Under 50+ concurrent overlapping inserts on the same property, PostgreSQL's `EXCLUDE USING gist` constraint alone can trigger `40P01` XID deadlocks after `deadlock_timeout` (`1 s`). Acquiring a transaction-scoped per-property advisory lock (`pg_advisory_xact_lock(hashtextextended(property_id::text, 0))`) before inserting into `reservations` eliminated deadlocks completely while keeping the GiST exclusion constraint active as the database-level invariant and leaving other properties uncontended.
+**Engineering note:** Under 50+ concurrent overlapping inserts on the same property, PostgreSQL's `EXCLUDE USING gist` constraint alone can trigger `40P01` XID deadlocks after `deadlock_timeout` (`1 s`). Acquiring a transaction-scoped per-property advisory lock (`pg_advisory_xact_lock(hashtextextended(property_id::text, 0))`) before inserting into `reservations` eliminated deadlocks while keeping the GiST exclusion constraint active as the database-level invariant.
+
+Before introducing Redis-backed `TokenStateService`, every authenticated request queried `users` in PostgreSQL to verify `active` and `token_version`, pushing `peak_weekend_contention.js` to `p(95) = 911.63 ms` (`78.77 req/s`, exit code `99`). Caching `(active, token_version)` in Redis with a 60-second TTL and immediate post-commit eviction on password change brought `p(95)` back to `449.42 ms` (`exit 0`).
 
 ---
 
@@ -26,24 +29,24 @@ Measured locally against the full Docker Compose stack (`villagov-api` on Java 2
 
 | Metric | Measured Result | Threshold | Status |
 |---|---|---|---|
-| Total HTTP requests | `34,661` | — | — |
-| Completed hold + deposit cycles | `17,325` | — | — |
-| Throughput | `981.21 req/s` (`490.45 bookings/s`) | — | — |
-| HTTP failure rate | `0.00%` (`0 / 34,661`) | `rate < 0.01` | Pass |
-| Checks passed | `100.00%` (`34,651 / 34,651`) | — | Pass |
-| Latency (`min` / `med` / `avg`) | `4.50 ms` / `14.93 ms` / `16.39 ms` | — | — |
-| Latency (`p90` / `p95` / `max`) | `20.74 ms` / `25.23 ms` / `690.36 ms` | `p(95) < 400 ms` | Pass |
+| Total HTTP requests | `13,462` | — | — |
+| Completed hold + deposit cycles | `6,725` | — | — |
+| Throughput | `379.77 req/s` (`189.71 bookings/s`) | — | — |
+| HTTP failure rate | `0.00%` (`0 / 13,462`) | `rate < 0.01` | Pass |
+| Checks passed | `100.00%` (`13,452 / 13,452`) | — | Pass |
+| Latency (`min` / `med` / `avg`) | `7.90 ms` / `22.49 ms` / `42.35 ms` | — | — |
+| Latency (`p90` / `p95` / `max`) | `74.67 ms` / `180.05 ms` / `852.43 ms` | `p(95) < 400 ms` | Pass |
+| Exit code | `0` | `0` | Pass |
 
-**Ledger verification (`GET /api/v1/ledger/trial-balance`):**
-- `17,325` deposits × `6,000.00 TL` = **`103,950,000.00 TL`**
-- `BANK_CLEARING` total debits: **`103,950,000.00 TL`**
-- `DEPOSIT_LIABILITY` total credits: **`103,950,000.00 TL`**
-- Global balance check: **`balanced = true`** (`0.00 TL` discrepancy)
+**Ledger check (teardown `GET /api/v1/ledger/trial-balance`):**
+- `6,725` completed deposits × `6,000.00 TL` = **`40,350,000.00 TL`**
+- `trial balance globally balanced` check passed (`200 OK`, `balanced = true`).
 
 ## Reproducing Locally
 
+**Bash (Linux / macOS / Git Bash):**
 ```bash
-docker compose up --build -d
+VILLAGOV_RATE_LIMIT_ENABLED=false VILLAGOV_SEED_ENABLED=false docker compose up --build -d
 
 docker run --rm --network villagov_default \
   -v "$(pwd)/k6:/scripts" -e BASE_URL=http://villagov-api:8080 \
@@ -53,6 +56,22 @@ docker run --rm --network villagov_default \
   -v "$(pwd)/k6:/scripts" -e BASE_URL=http://villagov-api:8080 \
   grafana/k6 run /scripts/mixed_booking_flow.js
 
-curl -s http://localhost:8080/api/v1/ledger/trial-balance
+docker compose down -v
+```
+
+**PowerShell (Windows):**
+```powershell
+$env:VILLAGOV_RATE_LIMIT_ENABLED = "false"
+$env:VILLAGOV_SEED_ENABLED = "false"
+docker compose up --build -d
+
+docker run --rm --network villagov_default `
+  -v "${PWD}/k6:/scripts" -e BASE_URL=http://villagov-api:8080 `
+  grafana/k6 run /scripts/peak_weekend_contention.js
+
+docker run --rm --network villagov_default `
+  -v "${PWD}/k6:/scripts" -e BASE_URL=http://villagov-api:8080 `
+  grafana/k6 run /scripts/mixed_booking_flow.js
+
 docker compose down -v
 ```
