@@ -21,6 +21,8 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class PropertyService {
@@ -98,9 +100,22 @@ public class PropertyService {
         PropertyResponse updated = repository.update(
                 tenantId, propertyId, name, district, maxGuests, rate, ratio, active, description, coverUrl);
         if (active != existing.active()) {
-            cache.evictProperty(propertyId);
+            evictAfterCommit(propertyId);
         }
         return updated;
+    }
+
+    private void evictAfterCommit(UUID propertyId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cache.evictProperty(propertyId);
+                }
+            });
+        } else {
+            cache.evictProperty(propertyId);
+        }
     }
 
     public AvailabilityResponse getAvailability(UUID propertyId, LocalDate from, LocalDate to) {
@@ -115,7 +130,8 @@ public class PropertyService {
                     "INVALID_DATE_RANGE",
                     "'to' must be after 'from' and span at most 180 days.");
         }
-        Optional<AvailabilityResponse> cached = cache.get(propertyId, from, to);
+        String version = cache.currentVersion(propertyId);
+        Optional<AvailabilityResponse> cached = cache.get(propertyId, version, from, to);
         if (cached.isPresent()) {
             return cached.get();
         }
@@ -131,7 +147,7 @@ public class PropertyService {
             }
         }
         AvailabilityResponse response = new AvailabilityResponse(propertyId, from, to, false, occupied, available);
-        cache.put(response);
+        cache.put(version, response);
         return response;
     }
 

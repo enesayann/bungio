@@ -34,6 +34,7 @@ public class PaymentAndRefundWorker {
     private final Clock clock;
     private final boolean workersEnabled;
     private final long leaseSeconds;
+    private final long stalePendingSeconds;
 
     public PaymentAndRefundWorker(
             PaymentIntentRepository intentRepo,
@@ -46,7 +47,8 @@ public class PaymentAndRefundWorker {
             TransactionTemplate txTemplate,
             Clock clock,
             @Value("${villagov.workers.enabled:true}") boolean workersEnabled,
-            @Value("${villagov.outbox.lease-seconds:30}") long leaseSeconds) {
+            @Value("${villagov.outbox.lease-seconds:30}") long leaseSeconds,
+            @Value("${villagov.payment.stale-pending-seconds:60}") long stalePendingSeconds) {
         this.intentRepo = intentRepo;
         this.reservationRepo = reservationRepo;
         this.paymentService = paymentService;
@@ -58,6 +60,7 @@ public class PaymentAndRefundWorker {
         this.clock = clock;
         this.workersEnabled = workersEnabled;
         this.leaseSeconds = leaseSeconds;
+        this.stalePendingSeconds = stalePendingSeconds;
     }
 
     @Scheduled(fixedDelayString = "${villagov.workers.payment-worker-interval-ms:5000}")
@@ -65,8 +68,42 @@ public class PaymentAndRefundWorker {
         if (!workersEnabled) {
             return;
         }
+        pollStalePendingPayments(50, stalePendingSeconds);
         pollUnknownIntents(50);
         processPendingRefunds(50, MockBankMode.SUCCESS);
+    }
+
+    public int pollStalePendingPayments(int limit, long staleSeconds) {
+        Instant now = clock.instant();
+        Instant staleBefore = now.minusSeconds(staleSeconds);
+        List<PaymentIntentRow> stalePendings =
+                intentRepo.claimStalePendingPayments(staleBefore, now, now.plusSeconds(leaseSeconds), limit);
+        int resolved = 0;
+        for (PaymentIntentRow intent : stalePendings) {
+            BankTxState bankState = mockBankGateway.queryStatus(intent.providerTxId());
+            if (bankState == BankTxState.SUCCEEDED) {
+                UUID propId = txTemplate.execute(s -> {
+                    paymentService.finalizeSuccessfulBankPayment(intent.id());
+                    return reservationRepo.findById(intent.tenantId(), intent.reservationId())
+                            .map(ReservationResponse::propertyId)
+                            .orElse(null);
+                });
+                if (propId != null) {
+                    availabilityCache.evictProperty(propId);
+                }
+                resolved++;
+            } else if (bankState == BankTxState.FAILED || bankState == BankTxState.NOT_FOUND) {
+                txTemplate.executeWithoutResult(s -> intentRepo.transitionStatus(
+                        intent.id(),
+                        PaymentStatus.PENDING,
+                        PaymentStatus.FAILED,
+                        null,
+                        "Stale PENDING payment reconciled as " + bankState,
+                        clock.instant()));
+                resolved++;
+            }
+        }
+        return resolved;
     }
 
     public int pollUnknownIntents(int limit) {

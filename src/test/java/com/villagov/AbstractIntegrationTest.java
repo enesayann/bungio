@@ -98,7 +98,8 @@ public abstract class AbstractIntegrationTest {
                                     DEFAULT_TEST_TENANT_ID,
                                     "default-operator@villagov.test",
                                     "Test Operator",
-                                    UserRole.OPERATOR))
+                                    UserRole.OPERATOR,
+                                    1))
                             .token();
                     request.getHeaders().setBearerAuth(token);
                 }

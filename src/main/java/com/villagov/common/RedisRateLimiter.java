@@ -34,6 +34,10 @@ public class RedisRateLimiter {
     }
 
     public boolean allow(String clientKey) {
+        return allow(clientKey, requestsPerMinute);
+    }
+
+    public boolean allow(String clientKey, int limitPerMinute) {
         if (!enabled) {
             return true;
         }
@@ -44,7 +48,7 @@ public class RedisRateLimiter {
             if (count != null && count == 1L) {
                 redis.expire(key, Duration.ofSeconds(65));
             }
-            return count == null || count <= requestsPerMinute;
+            return count == null || count <= limitPerMinute;
         } catch (Exception ex) {
             log.warn("Redis rate limiter unavailable, failing open: {}", ex.getMessage());
             return true;

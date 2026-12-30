@@ -26,7 +26,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -102,6 +104,10 @@ public class PublicBookingController {
     private final JdbcClient jdbc;
     private final Clock clock;
     private final ZoneId businessZoneId;
+    private final long maxAdvanceDays;
+    private final long maxPublicNights;
+    private final int maxActiveHoldsPerPropertyPhone;
+    private final int maxActiveHoldsPerTenantPhone;
 
     public PublicBookingController(
             PropertyService propertyService,
@@ -111,7 +117,13 @@ public class PublicBookingController {
             AuthService authService,
             JdbcClient jdbc,
             Clock clock,
-            ZoneId businessZoneId) {
+            ZoneId businessZoneId,
+            @Value("${villagov.public-booking.max-advance-days:365}") long maxAdvanceDays,
+            @Value("${villagov.public-booking.max-nights:14}") long maxPublicNights,
+            @Value("${villagov.public-booking.max-active-holds-per-property-phone:1}")
+                    int maxActiveHoldsPerPropertyPhone,
+            @Value("${villagov.public-booking.max-active-holds-per-tenant-phone:2}")
+                    int maxActiveHoldsPerTenantPhone) {
         this.propertyService = propertyService;
         this.propertyRepository = propertyRepository;
         this.reservationService = reservationService;
@@ -120,6 +132,10 @@ public class PublicBookingController {
         this.jdbc = jdbc;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
+        this.maxAdvanceDays = maxAdvanceDays;
+        this.maxPublicNights = maxPublicNights;
+        this.maxActiveHoldsPerPropertyPhone = maxActiveHoldsPerPropertyPhone;
+        this.maxActiveHoldsPerTenantPhone = maxActiveHoldsPerTenantPhone;
     }
 
     @GetMapping("/properties/{slug}")
@@ -163,7 +179,45 @@ public class PublicBookingController {
             @PathVariable String slug,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody PublicCreateHoldRequest request) {
+        String last10Digits = normalizePhoneLast10(request.guestPhone());
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, businessZoneId);
+        if (request.checkIn().isAfter(today.plusDays(maxAdvanceDays))) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "CHECKIN_TOO_FAR_IN_FUTURE",
+                    "Public bookings can be requested at most " + maxAdvanceDays + " days in advance.");
+        }
+        long nights = ChronoUnit.DAYS.between(request.checkIn(), request.checkOut());
+        if (nights > maxPublicNights) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "PUBLIC_STAY_TOO_LONG",
+                    "Public hold requests are limited to at most " + maxPublicNights + " nights.");
+        }
+
         PropertyWithTenant pwt = propertyService.getActiveBySlugOrThrow(slug);
+
+        int activeOnProperty = reservationRepository.countActiveHoldsForPropertyByPhone(
+                pwt.tenantId(), pwt.property().id(), last10Digits, now);
+        if (activeOnProperty >= maxActiveHoldsPerPropertyPhone) {
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "ACTIVE_HOLD_LIMIT_REACHED",
+                    "You already have an active unpaid hold for this property. Please wait until it expires or contact the host.",
+                    60);
+        }
+
+        int activeOnTenant = reservationRepository.countActiveHoldsForTenantByPhone(
+                pwt.tenantId(), last10Digits, now);
+        if (activeOnTenant >= maxActiveHoldsPerTenantPhone) {
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "ACTIVE_HOLD_LIMIT_REACHED",
+                    "Too many active unpaid holds for this phone number. Please complete payment or wait until existing holds expire.",
+                    60);
+        }
+
         CreateHoldRequest internalReq = new CreateHoldRequest(
                 pwt.property().id(),
                 request.guestName(),
@@ -180,6 +234,23 @@ public class PublicBookingController {
         TenantProfile tenant = authService.getTenantById(pwt.tenantId());
         PublicReservationView view = toPublicView(outcome.body(), pwt.property(), tenant);
         return ResponseEntity.status(outcome.httpStatus()).body(view);
+    }
+
+    private static String normalizePhoneLast10(String phone) {
+        if (phone == null) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "INVALID_GUEST_PHONE",
+                    "A valid phone number with at least 10 digits is required.");
+        }
+        String digits = phone.replaceAll("[^0-9]", "");
+        if (digits.length() < 10) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "INVALID_GUEST_PHONE",
+                    "A valid phone number with at least 10 digits is required.");
+        }
+        return digits.substring(digits.length() - 10);
     }
 
     @GetMapping("/reservations/{publicToken}")

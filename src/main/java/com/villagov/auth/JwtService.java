@@ -61,6 +61,7 @@ public class JwtService {
         claims.put("email", principal.email());
         claims.put("name", principal.fullName());
         claims.put("role", principal.role().name());
+        claims.put("tv", principal.tokenVersion());
         claims.put("iat", now.getEpochSecond());
         claims.put("exp", exp.getEpochSecond());
 
@@ -97,12 +98,16 @@ public class JwtService {
                 throw unauthorized("JWT token has expired.");
             }
 
+            Number tvNum = (Number) claims.get("tv");
+            int tokenVersion = tvNum != null ? tvNum.intValue() : 1;
+
             return new AuthPrincipal(
                     UUID.fromString((String) claims.get("sub")),
                     UUID.fromString((String) claims.get("tid")),
                     (String) claims.get("email"),
                     (String) claims.get("name"),
-                    UserRole.valueOf((String) claims.get("role")));
+                    UserRole.valueOf((String) claims.get("role")),
+                    tokenVersion);
         } catch (ApiException ex) {
             throw ex;
         } catch (Exception ex) {

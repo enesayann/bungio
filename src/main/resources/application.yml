@@ -44,9 +44,19 @@ villagov:
     enabled: ${VILLAGOV_SEED_ENABLED:false}
   cors:
     allowed-origins: ${VILLAGOV_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
+  payment:
+    stale-pending-seconds: ${VILLAGOV_STALE_PENDING_SECONDS:60}
+  public-booking:
+    max-advance-days: ${VILLAGOV_PUBLIC_MAX_ADVANCE_DAYS:365}
+    max-nights: ${VILLAGOV_PUBLIC_MAX_NIGHTS:14}
+    max-active-holds-per-property-phone: ${VILLAGOV_PUBLIC_MAX_HOLDS_PER_PROPERTY_PHONE:1}
+    max-active-holds-per-tenant-phone: ${VILLAGOV_PUBLIC_MAX_HOLDS_PER_TENANT_PHONE:2}
   rate-limit:
     enabled: ${VILLAGOV_RATE_LIMIT_ENABLED:true}
     requests-per-minute: ${VILLAGOV_RATE_LIMIT_RPM:120}
+    auth-requests-per-minute: ${VILLAGOV_RATE_LIMIT_AUTH_RPM:20}
+    public-requests-per-minute: ${VILLAGOV_RATE_LIMIT_PUBLIC_RPM:30}
+    trusted-proxies: ${VILLAGOV_TRUSTED_PROXIES:}
   outbox:
     lease-seconds: 30
     max-attempts: 5

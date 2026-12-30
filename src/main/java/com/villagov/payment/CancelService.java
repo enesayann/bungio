@@ -78,18 +78,23 @@ public class CancelService {
         }
 
         try {
-            return txTemplate.execute(status -> {
-                CancelReservationResponse response = executeCancel(tenantId, reservationId);
-                idempotencyService.completeInCurrentTx(SCOPE_CANCEL, idempotencyKey, HttpStatus.OK.value(), response);
-                return response;
+            CancelOutcome result = txTemplate.execute(status -> {
+                CancelOutcome r = executeCancel(tenantId, reservationId);
+                idempotencyService.completeInCurrentTx(
+                        SCOPE_CANCEL, idempotencyKey, HttpStatus.OK.value(), r.response());
+                return r;
             });
+            availabilityCache.evictProperty(result.propertyId());
+            return result.response();
         } catch (RuntimeException ex) {
             idempotencyService.release(SCOPE_CANCEL, idempotencyKey);
             throw ex;
         }
     }
 
-    private CancelReservationResponse executeCancel(UUID tenantId, UUID reservationId) {
+    private record CancelOutcome(CancelReservationResponse response, UUID propertyId) {}
+
+    private CancelOutcome executeCancel(UUID tenantId, UUID reservationId) {
         ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
@@ -246,16 +251,16 @@ public class CancelService {
                         "retainedFeeTry", retainedFee.toPlainString(),
                         "refundIntentId", primaryRefundIntentId != null ? primaryRefundIntentId.toString() : ""));
 
-        availabilityCache.evictProperty(res.propertyId());
-
-        return new CancelReservationResponse(
-                res.id(),
-                ReservationStatus.CANCELLED.name(),
-                daysBefore,
-                refundAmount,
-                retainedFee,
-                primaryRefundIntentId,
-                refundStatus);
+        return new CancelOutcome(
+                new CancelReservationResponse(
+                        res.id(),
+                        ReservationStatus.CANCELLED.name(),
+                        daysBefore,
+                        refundAmount,
+                        retainedFee,
+                        primaryRefundIntentId,
+                        refundStatus),
+                res.propertyId());
     }
 
     private List<RefundLeg> buildRefundLegs(

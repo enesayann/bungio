@@ -4,6 +4,7 @@ import { check } from 'k6';
 /**
  * Mixed Multi-Property Booking & Deposit Flow Load Test:
  * Creates non-overlapping holds across 10 bungalows, settles deposits, and verifies trial balance.
+ * Note: Run the API with VILLAGOV_RATE_LIMIT_ENABLED=false for synthetic load benchmarks.
  */
 export const options = {
   scenarios: {
@@ -35,7 +36,7 @@ export function setup() {
       email: `k6-mix-${stamp}@villagov.local`,
       password: 'K6LoadTestPassword1!',
     }),
-    { headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'k6-mix-auth' } }
+    { headers: { 'Content-Type': 'application/json' } }
   );
   check(reg, { 'setup operator registered': (r) => r.status === 201 });
   const token = reg.json('accessToken');
@@ -57,7 +58,6 @@ export function setup() {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
-          'X-Client-Id': 'k6-mix-setup',
         },
       }
     );
@@ -97,7 +97,6 @@ export default function (data) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${data.token}`,
         'Idempotency-Key': `mix-hold-${__VU}-${__ITER}-${Date.now()}`,
-        'X-Client-Id': `mix-vu-${__VU}-${__ITER}`,
       },
     }
   );
@@ -116,7 +115,6 @@ export default function (data) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${data.token}`,
         'Idempotency-Key': `mix-pay-${__VU}-${__ITER}-${Date.now()}`,
-        'X-Client-Id': `mix-vu-${__VU}-${__ITER}`,
       },
     }
   );

@@ -10,11 +10,12 @@ Villagov is a Java 21 / Spring Boot 3 backend built on PostgreSQL 16 and Redis 7
 - **Shareable Guest Links (No Guest Signup):** Unpredictable 192-bit `public_token` reservation links (`/api/v1/public/reservations/{publicToken}`) and public villa availability/hold endpoints (`/api/v1/public/properties/{slug}`) let operators share live reservation summaries and IBAN details over WhatsApp while preserving GiST overlap protection.
 - **Zero Double-Booking (`btree_gist` + Per-Property Advisory Lock):** Reservations store half-open `[check_in, check_out)` `DATERANGE` intervals protected by a partial PostgreSQL exclusion constraint (`EXCLUDE USING gist (property_id WITH =, stay_period WITH &&) WHERE (status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL'))`). Adjacent checkout/check-in days work naturally, overlapping holds fail with `409 DATE_RANGE_UNAVAILABLE`, and a transaction-scoped `pg_advisory_xact_lock` keyed by `property_id` prevents GiST XID deadlocks (`40P01`) under heavy contention on a single villa.
 - **Stripe-Style Idempotency Keys:** Backed by PostgreSQL `UNIQUE (scope, idempotency_key)` and SHA-256 request hashing. Concurrent in-flight duplicates fail fast with `409 IDEMPOTENCY_IN_PROGRESS` (`Retry-After: 1`); reusing a key with a different payload returns `409`.
-- **Two-Transaction Payment Flow:** External Mock Bank calls run outside any open database transaction. Timeouts transition the intent to `UNKNOWN` (`202 Accepted`) and `PaymentAndRefundWorker` resolves it by polling bank status. `EXPIRED` is terminal: if a late bank debit arrives after expiry, Villagov posts it to the ledger and queues an automatic refund so bank reconciliation stays exact.
+- **Two-Transaction Payment Flow (Simulated In-Memory Bank Gateway):** External bank calls run against a deterministic simulated in-memory `MockBankGateway` outside any open database transaction (no real card/POS integration). Timeouts transition the intent to `UNKNOWN` (`202 Accepted`), and `PaymentAndRefundWorker` polls both `UNKNOWN` intents and stale `PENDING` intents (crash recovery after `60 s` by default) to settle or fail them safely. `EXPIRED` is terminal: if a late bank debit arrives after expiry, Villagov posts it to the ledger and queues an automatic refund so bank reconciliation stays exact.
 - **Append-Only Double-Entry Ledger:** Monetary amounts use `NUMERIC(12,2)` and Java `BigDecimal`. PostgreSQL triggers block `UPDATE`/`DELETE` on ledger tables and enforce `SUM(debit_try) = SUM(credit_try)` on every commit (`DEFERRABLE INITIALLY DEFERRED`). `CASH` settles to `CASH_ON_HAND` (excluded from bank reconciliation); `AGENCY` stays accrue 10% commission (`AGENCY_COMMISSION` / `AGENCY_PAYABLE`).
 - **Transactional Outbox (At-Least-Once Delivery + Idempotent Processing):** Workers claim due events via `FOR UPDATE SKIP LOCKED` with a 30-second lease, sign outbound payloads with HMAC-SHA256, retry failures with exponential backoff + jitter, and move exhausted events to `DEAD_LETTER`.
 - **End-of-Day Bank Reconciliation:** Matches CSV or JSON bank statements against `SUCCEEDED` bank-channel (`IBAN`/`POS`) intents settled within the `Europe/Istanbul` day window, detecting `MISSING_IN_LEDGER`, `MISSING_IN_BANK`, `AMOUNT_MISMATCH`, `DIRECTION_MISMATCH`, and `DUPLICATE_BANK_TX` while rejecting duplicate statement uploads by SHA-256.
-- **Redis Supporting Layer:** Fixed-window rate limiting (fails open if Redis is unavailable) and short-TTL availability caching invalidated in O(1) via a per-property Redis version counter (`INCR`) instead of blocking `KEYS` scans.
+- **Redis Supporting Layer:** Tiered fixed-window rate limiting (`/auth` 20 rpm, `/public` 30 rpm, operator APIs 120 rpm; fails open if Redis is unavailable). Never trusts client-supplied `X-Client-Id`; reads `X-Forwarded-For` only when the immediate socket peer is listed in `VILLAGOV_TRUSTED_PROXIES`. Short-TTL availability caching captures the per-property Redis version counter (`INCR`) before querying PostgreSQL so concurrent writes cannot be overwritten with stale reads.
+- **Public Hold Abuse Guardrails:** Anonymous guest holds (`/api/v1/public/properties/{slug}/holds`) enforce a maximum advance horizon (`365` days), maximum stay length (`14` nights), and active unpaid hold limits per normalized phone number (`1` per villa, `2` per tenant).
 
 ## Verified Benchmarks
 
@@ -43,8 +44,10 @@ docker compose up --build
 ```
 
 ### k6 Load Tests (via Docker)
+Start the API with `VILLAGOV_RATE_LIMIT_ENABLED=false` for synthetic load benchmarks (the spoofable `X-Client-Id` header has been removed).
+
 ```bash
-docker compose up --build -d
+VILLAGOV_RATE_LIMIT_ENABLED=false docker compose up --build -d
 
 docker run --rm --network villagov_default \
   -v "$(pwd)/k6:/scripts" -e BASE_URL=http://villagov-api:8080 \

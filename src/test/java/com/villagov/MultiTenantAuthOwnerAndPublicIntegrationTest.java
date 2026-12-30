@@ -253,6 +253,23 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
                 String.class);
         assertThat(oldPwLogin.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
+        // Old owner JWT is revoked immediately after password change
+        ResponseEntity<String> staleTokenResp = rest.exchange(
+                "/api/v1/owner/overview?month=2028-07&propertyId={pid}",
+                HttpMethod.GET,
+                new HttpEntity<>(null, ownerAuth),
+                String.class,
+                villa1.id());
+        assertThat(staleTokenResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(staleTokenResp.getBody()).contains("TOKEN_REVOKED");
+
+        // Re-authenticate with the new password
+        AuthResponse ownerNewLogin = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(ownerEmail, "YeniGucluSifre456!"), anon),
+                AuthResponse.class).getBody();
+        HttpHeaders ownerNewAuth = bearer(ownerNewLogin.accessToken());
+
         // Operator revokes owner's access to villa1 -> owner immediately gets 403 for villa1
         ResponseEntity<Void> revoked = rest.exchange(
                 "/api/v1/owners/{oid}/properties/{pid}",
@@ -266,7 +283,7 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
         ResponseEntity<String> afterRevoke = rest.exchange(
                 "/api/v1/owner/overview?month=2028-07&propertyId={pid}",
                 HttpMethod.GET,
-                new HttpEntity<>(null, ownerAuth),
+                new HttpEntity<>(null, ownerNewAuth),
                 String.class,
                 villa1.id());
         assertThat(afterRevoke.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);

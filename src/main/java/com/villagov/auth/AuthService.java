@@ -38,7 +38,8 @@ public class AuthService {
             String passwordHash,
             String fullName,
             UserRole role,
-            boolean active) {}
+            boolean active,
+            int tokenVersion) {}
 
     private final JdbcClient jdbc;
     private final PasswordEncoder passwordEncoder;
@@ -95,7 +96,7 @@ public class AuthService {
                 .param("now", Timestamp.from(now))
                 .update();
 
-        AuthPrincipal principal = new AuthPrincipal(userId, tenantId, email, fullName, UserRole.OPERATOR);
+        AuthPrincipal principal = new AuthPrincipal(userId, tenantId, email, fullName, UserRole.OPERATOR, 1);
         IssuedToken issued = jwtService.issue(principal);
         return new AuthResponse(
                 issued.token(),
@@ -115,8 +116,8 @@ public class AuthService {
                     HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password.");
         }
 
-        AuthPrincipal principal =
-                new AuthPrincipal(user.id(), user.tenantId(), user.email(), user.fullName(), user.role());
+        AuthPrincipal principal = new AuthPrincipal(
+                user.id(), user.tenantId(), user.email(), user.fullName(), user.role(), user.tokenVersion());
         IssuedToken issued = jwtService.issue(principal);
         return new AuthResponse(
                 issued.token(),
@@ -143,7 +144,7 @@ public class AuthService {
                     "INVALID_CURRENT_PASSWORD",
                     "Current password is incorrect.");
         }
-        jdbc.sql("UPDATE users SET password_hash = :hash WHERE id = :id")
+        jdbc.sql("UPDATE users SET password_hash = :hash, token_version = token_version + 1 WHERE id = :id")
                 .param("hash", passwordEncoder.encode(req.newPassword()))
                 .param("id", p.userId())
                 .update();
@@ -335,7 +336,7 @@ public class AuthService {
 
     private java.util.Optional<UserRow> findUserByEmail(String email) {
         return jdbc.sql("""
-                SELECT id, tenant_id, email, password_hash, full_name, role, active
+                SELECT id, tenant_id, email, password_hash, full_name, role, active, token_version
                   FROM users
                  WHERE email = :email
                 """)
@@ -346,7 +347,7 @@ public class AuthService {
 
     private java.util.Optional<UserRow> findUserById(UUID id) {
         return jdbc.sql("""
-                SELECT id, tenant_id, email, password_hash, full_name, role, active
+                SELECT id, tenant_id, email, password_hash, full_name, role, active, token_version
                   FROM users
                  WHERE id = :id
                 """)
@@ -363,7 +364,8 @@ public class AuthService {
                 rs.getString("password_hash"),
                 rs.getString("full_name"),
                 UserRole.valueOf(rs.getString("role")),
-                rs.getBoolean("active"));
+                rs.getBoolean("active"),
+                rs.getInt("token_version"));
     }
 
     public static String slugify(String raw, String fallbackSuffix) {

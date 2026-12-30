@@ -49,7 +49,7 @@ public class DemoDataSeeder implements ApplicationRunner {
 
         AuthResponse t1 = authService.registerOperator(new RegisterOperatorRequest(
                 "Sapanca Gol Konaklama",
-                "Enes Isletmeci",
+                "Demir Isletme",
                 "operator@sapancagol.com",
                 "Villagov2026!",
                 "+905551112233",
@@ -76,7 +76,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                     "Orman icinde genis bahceli mustakil tas-ahsap villa.",
                     null));
             authService.createOrAssignOwner(new CreateOrAssignOwnerRequest(
-                    "Ayan Ailesi (Mulk Sahibi)",
+                    "Kaya Ailesi (Mulk Sahibi)",
                     "evsahibi@sapancagol.com",
                     "Villagov2026!",
                     List.of(gol1.id())));
@@ -85,7 +85,7 @@ public class DemoDataSeeder implements ApplicationRunner {
 
         AuthResponse t2 = authService.registerOperator(new RegisterOperatorRequest(
                 "Kirkpinar Doga Bungalov",
-                "Kuzen Isletmeci",
+                "Yilmaz Konaklama",
                 "operator@kirkpinar.com",
                 "Villagov2026!",
                 "+905554445566",

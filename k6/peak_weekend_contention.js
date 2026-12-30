@@ -6,6 +6,7 @@ import { Counter } from 'k6/metrics';
  * Peak Weekend Contention Test:
  * 100 virtual users hammer the exact same Sapanca bungalow for the exact same weekend.
  * Invariant: createdCount MUST equal 1; all other valid attempts MUST return 409 DATE_RANGE_UNAVAILABLE.
+ * Note: Run the API with VILLAGOV_RATE_LIMIT_ENABLED=false for synthetic load benchmarks.
  */
 const createdHolds = new Counter('villagov_holds_created');
 const conflicts = new Counter('villagov_holds_conflict');
@@ -41,7 +42,7 @@ export function setup() {
       email: `k6-rush-${stamp}@villagov.local`,
       password: 'K6LoadTestPassword1!',
     }),
-    { headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'k6-setup-auth' } }
+    { headers: { 'Content-Type': 'application/json' } }
   );
   check(reg, { 'setup operator registered': (r) => r.status === 201 });
   const token = reg.json('accessToken');
@@ -61,7 +62,6 @@ export function setup() {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
-        'X-Client-Id': 'k6-setup',
       },
     }
   );
@@ -86,7 +86,6 @@ export default function (data) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${data.token}`,
         'Idempotency-Key': key,
-        'X-Client-Id': `vu-${__VU}`,
       },
     }
   );

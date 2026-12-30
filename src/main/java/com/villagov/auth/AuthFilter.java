@@ -9,12 +9,15 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -22,11 +25,15 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
 public class AuthFilter extends OncePerRequestFilter {
 
+    private record TokenState(boolean active, int tokenVersion) {}
+
     private final JwtService jwtService;
+    private final JdbcClient jdbc;
     private final ObjectMapper objectMapper;
 
-    public AuthFilter(JwtService jwtService, ObjectMapper objectMapper) {
+    public AuthFilter(JwtService jwtService, JdbcClient jdbc, ObjectMapper objectMapper) {
         this.jwtService = jwtService;
+        this.jdbc = jdbc;
         this.objectMapper = objectMapper;
     }
 
@@ -64,6 +71,15 @@ public class AuthFilter extends OncePerRequestFilter {
                 return;
             }
 
+            if (!isTokenCurrent(principal.userId(), principal.tokenVersion())) {
+                writeProblem(
+                        response,
+                        HttpStatus.UNAUTHORIZED,
+                        "TOKEN_REVOKED",
+                        "Session token has been revoked. Please sign in again.");
+                return;
+            }
+
             if (!isRoleAllowed(path, principal.role())) {
                 writeProblem(
                         response,
@@ -78,6 +94,14 @@ public class AuthFilter extends OncePerRequestFilter {
         } finally {
             TenantContext.clear();
         }
+    }
+
+    private boolean isTokenCurrent(UUID userId, int tokenVersion) {
+        Optional<TokenState> state = jdbc.sql("SELECT active, token_version FROM users WHERE id = :id")
+                .param("id", userId)
+                .query((rs, rowNum) -> new TokenState(rs.getBoolean("active"), rs.getInt("token_version")))
+                .optional();
+        return state.isPresent() && state.get().active() && state.get().tokenVersion() == tokenVersion;
     }
 
     private boolean isPublicApiPath(String path) {

@@ -102,6 +102,8 @@ public class PaymentService {
                     idempotencyService.completeInCurrentTx(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
                     return resp;
                 });
+                reservationRepo.findById(tenantId, reservationId)
+                        .ifPresent(r -> availabilityCache.evictProperty(r.propertyId()));
                 return new PaymentOutcome(HttpStatus.OK.value(), response);
             }
 
@@ -173,7 +175,6 @@ public class PaymentService {
                 now);
 
         ReservationStatus nextStatus = applyReservationAndLedgerOnSuccess(tenantId, res, intent, now);
-        availabilityCache.evictProperty(res.propertyId());
         return new PaymentResponse(
                 intent.id(),
                 reservationId,

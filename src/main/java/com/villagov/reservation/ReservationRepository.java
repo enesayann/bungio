@@ -200,6 +200,43 @@ public class ReservationRepository {
                 .update();
     }
 
+    public int countActiveHoldsForPropertyByPhone(
+            UUID tenantId, UUID propertyId, String last10Digits, Instant now) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM reservations
+                 WHERE tenant_id = :tenantId
+                   AND property_id = :propertyId
+                   AND status = 'HOLD'
+                   AND hold_expires_at > :now
+                   AND right(regexp_replace(guest_phone, '[^0-9]', '', 'g'), 10) = :last10
+                """)
+                .param("tenantId", tenantId)
+                .param("propertyId", propertyId)
+                .param("now", Timestamp.from(now))
+                .param("last10", last10Digits)
+                .query(Integer.class)
+                .single();
+        return cnt != null ? cnt : 0;
+    }
+
+    public int countActiveHoldsForTenantByPhone(UUID tenantId, String last10Digits, Instant now) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM reservations
+                 WHERE tenant_id = :tenantId
+                   AND status = 'HOLD'
+                   AND hold_expires_at > :now
+                   AND right(regexp_replace(guest_phone, '[^0-9]', '', 'g'), 10) = :last10
+                """)
+                .param("tenantId", tenantId)
+                .param("now", Timestamp.from(now))
+                .param("last10", last10Digits)
+                .query(Integer.class)
+                .single();
+        return cnt != null ? cnt : 0;
+    }
+
     public List<ExpiredHoldRow> expireOverdueHolds(Instant now, int limit) {
         return jdbc.sql("""
                 WITH due AS (

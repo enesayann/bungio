@@ -7,4 +7,11 @@ public record AuthPrincipal(
         UUID tenantId,
         String email,
         String fullName,
-        UserRole role) {}
+        UserRole role,
+        int tokenVersion) {
+
+    public AuthPrincipal(
+            UUID userId, UUID tenantId, String email, String fullName, UserRole role) {
+        this(userId, tenantId, email, fullName, role, 1);
+    }
+}

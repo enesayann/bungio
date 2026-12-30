@@ -35,7 +35,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addMapping("/api/v1/**")
                 .allowedOrigins(allowedOrigins)
                 .allowedMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-                .allowedHeaders("Content-Type", "Authorization", "Idempotency-Key", "X-Client-Id", "X-Mock-Bank-Mode")
+                .allowedHeaders("Content-Type", "Authorization", "Idempotency-Key", "X-Mock-Bank-Mode")
                 .exposedHeaders("Retry-After")
                 .maxAge(3600);
     }

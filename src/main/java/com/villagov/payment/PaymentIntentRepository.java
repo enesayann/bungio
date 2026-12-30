@@ -120,6 +120,36 @@ public class PaymentIntentRepository {
     }
 
     @Transactional
+    public List<PaymentIntentRow> claimStalePendingPayments(
+            Instant staleBefore, Instant now, Instant leaseUntil, int limit) {
+        return jdbc.sql("""
+                WITH due AS (
+                    SELECT id
+                      FROM payment_intents
+                     WHERE kind IN ('DEPOSIT', 'REMAINDER')
+                       AND status = 'PENDING'
+                       AND updated_at <= :staleBefore
+                       AND (locked_until IS NULL OR locked_until <= :now)
+                     ORDER BY updated_at ASC
+                     LIMIT :limit
+                       FOR UPDATE SKIP LOCKED
+                )
+                UPDATE payment_intents pi
+                   SET locked_until = :leaseUntil
+                  FROM due
+                 WHERE pi.id = due.id
+                RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
+                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
+                """)
+                .param("staleBefore", Timestamp.from(staleBefore))
+                .param("now", Timestamp.from(now))
+                .param("leaseUntil", Timestamp.from(leaseUntil))
+                .param("limit", limit)
+                .query(this::mapRow)
+                .list();
+    }
+
+    @Transactional
     public List<PaymentIntentRow> claimUnknownIntents(Instant now, Instant leaseUntil, int limit) {
         return jdbc.sql("""
                 WITH due AS (

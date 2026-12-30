@@ -15,6 +15,8 @@ import org.springframework.stereotype.Service;
 /**
  * Short-TTL Redis cache for property availability calendars.
  * Uses an O(1) per-property version counter (INCR) for invalidation instead of blocking KEYS scans.
+ * Callers capture currentVersion(...) BEFORE querying PostgreSQL and pass that same version to put(...)
+ * so a concurrent write incrementing the version can never be overwritten with stale DB data.
  */
 @Service
 public class AvailabilityCacheService {
@@ -34,9 +36,9 @@ public class AvailabilityCacheService {
         this.ttl = Duration.ofSeconds(ttlSeconds);
     }
 
-    public Optional<AvailabilityResponse> get(UUID propertyId, LocalDate from, LocalDate to) {
+    public Optional<AvailabilityResponse> get(UUID propertyId, String version, LocalDate from, LocalDate to) {
         try {
-            String key = cacheKey(propertyId, currentVersion(propertyId), from, to);
+            String key = cacheKey(propertyId, version, from, to);
             String json = redis.opsForValue().get(key);
             if (json == null) {
                 return Optional.empty();
@@ -55,10 +57,9 @@ public class AvailabilityCacheService {
         }
     }
 
-    public void put(AvailabilityResponse response) {
+    public void put(String version, AvailabilityResponse response) {
         try {
-            String key = cacheKey(
-                    response.propertyId(), currentVersion(response.propertyId()), response.from(), response.to());
+            String key = cacheKey(response.propertyId(), version, response.from(), response.to());
             redis.opsForValue().set(key, objectMapper.writeValueAsString(response), ttl);
         } catch (Exception ex) {
             log.warn("Availability cache write failed: {}", ex.getMessage());
@@ -73,9 +74,14 @@ public class AvailabilityCacheService {
         }
     }
 
-    private String currentVersion(UUID propertyId) {
-        String ver = redis.opsForValue().get(versionKey(propertyId));
-        return ver != null ? ver : "0";
+    public String currentVersion(UUID propertyId) {
+        try {
+            String ver = redis.opsForValue().get(versionKey(propertyId));
+            return ver != null ? ver : "0";
+        } catch (Exception ex) {
+            log.warn("Availability cache version read failed for {}: {}", propertyId, ex.getMessage());
+            return "0";
+        }
     }
 
     private String versionKey(UUID propertyId) {
