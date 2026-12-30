@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+:root {
+  --bg-page: #fafaf9;
+  --bg-card: #ffffff;
+  --bg-muted: #f5f5f4;
+  --border-stone: #e7e5e4;
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --color-pine: #14532d;
+  --color-pine-hover: #166534;
+  --color-amber: #b45309;
+  --hold-bg: #fef08a;
+  --hold-border: #ca8a04;
+  --hold-text: #713f12;
+  --booked-bg: #dc2626;
+  --booked-border: #b91c1c;
+  --booked-text: #ffffff;
+}
+
+@theme inline {
+  --font-sans: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+}
+
+html,
+body {
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  min-height: 100dvh;
+  overflow-x: hidden;
+}
+
+input,
+select,
+textarea {
+  font-size: 16px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
