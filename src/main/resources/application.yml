@@ -1,0 +1,51 @@
+spring:
+  application:
+    name: villagov
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/villagov}
+    username: ${SPRING_DATASOURCE_USERNAME:villagov}
+    password: ${SPRING_DATASOURCE_PASSWORD:villagov_dev_password}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 2s
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+villagov:
+  business-timezone: Europe/Istanbul
+  hold-ttl-minutes: 15
+  idempotency-stale-seconds: 60
+  idempotency-ttl-hours: 24
+  availability-cache-ttl-seconds: 60
+  rate-limit:
+    enabled: ${VILLAGOV_RATE_LIMIT_ENABLED:true}
+    requests-per-minute: ${VILLAGOV_RATE_LIMIT_RPM:120}
+  outbox:
+    lease-seconds: 30
+    max-attempts: 5
+    hmac-secret: ${VILLAGOV_OUTBOX_HMAC_SECRET:villagov-local-dev-hmac-secret}
+  workers:
+    enabled: ${VILLAGOV_WORKERS_ENABLED:true}
+    hold-expiry-interval-ms: 15000
+    payment-worker-interval-ms: 5000
+    outbox-interval-ms: 2000

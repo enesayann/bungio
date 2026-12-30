@@ -1,0 +1,56 @@
+package com.villagov.reservation;
+
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+public final class ReservationDtos {
+
+    private ReservationDtos() {}
+
+    public record CreateHoldRequest(
+            @NotNull UUID propertyId,
+            @NotBlank @Size(max = 120) String guestName,
+            @NotBlank @Size(max = 32) String guestPhone,
+            @NotNull BookingChannel channel,
+            @NotNull LocalDate checkIn,
+            @NotNull LocalDate checkOut,
+            @DecimalMin("0.00") @DecimalMax("0.50") BigDecimal agencyCommissionRatio) {}
+
+    public record ReservationResponse(
+            UUID id,
+            UUID propertyId,
+            String guestName,
+            String guestPhone,
+            BookingChannel channel,
+            BigDecimal agencyCommissionRatio,
+            LocalDate checkIn,
+            LocalDate checkOut,
+            ReservationStatus status,
+            BigDecimal totalAmountTry,
+            BigDecimal depositAmountTry,
+            Instant holdExpiresAt,
+            Instant createdAt,
+            Instant updatedAt) {}
+
+    public record PaymentIntentSummary(
+            UUID id,
+            String kind,
+            BigDecimal amountTry,
+            String method,
+            String providerTxId,
+            String status,
+            Instant settledAt,
+            String failureReason) {}
+
+    public record ReservationDetailResponse(
+            ReservationResponse reservation,
+            List<PaymentIntentSummary> payments) {}
+}

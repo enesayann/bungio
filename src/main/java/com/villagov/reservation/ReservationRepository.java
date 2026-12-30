@@ -1,0 +1,211 @@
+package com.villagov.reservation;
+
+import com.villagov.reservation.ReservationDtos.PaymentIntentSummary;
+import com.villagov.reservation.ReservationDtos.ReservationResponse;
+import java.math.BigDecimal;
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class ReservationRepository {
+
+    public record ExpiredHoldRow(UUID id, UUID propertyId) {}
+
+    private final JdbcClient jdbc;
+
+    public ReservationRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /**
+     * Acquires a transaction-scoped PostgreSQL advisory lock keyed by property_id.
+     * Prevents GiST exclusion-constraint XID deadlocks (SQLSTATE 40P01) when dozens of concurrent
+     * guests attempt to book overlapping dates on the same villa, while leaving different properties
+     * completely uncontended.
+     */
+    public void lockPropertyForBooking(UUID propertyId) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+                .param("key", propertyId.toString())
+                .query(Object.class)
+                .optional();
+    }
+
+    public ReservationResponse insertHold(
+            UUID id,
+            UUID propertyId,
+            String guestName,
+            String guestPhone,
+            BookingChannel channel,
+            BigDecimal agencyCommissionRatio,
+            LocalDate checkIn,
+            LocalDate checkOut,
+            BigDecimal totalAmountTry,
+            BigDecimal depositAmountTry,
+            Instant holdExpiresAt,
+            Instant now) {
+        jdbc.sql("""
+                INSERT INTO reservations (
+                    id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
+                    stay_period, status, total_amount_try, deposit_amount_try,
+                    hold_expires_at, version, created_at, updated_at
+                ) VALUES (
+                    :id, :propertyId, :guestName, :guestPhone, :channel, :commissionRatio,
+                    daterange(:checkIn, :checkOut, '[)'), 'HOLD', :total, :deposit,
+                    :holdExpiresAt, 0, :now, :now
+                )
+                """)
+                .param("id", id)
+                .param("propertyId", propertyId)
+                .param("guestName", guestName)
+                .param("guestPhone", guestPhone)
+                .param("channel", channel.name())
+                .param("commissionRatio", agencyCommissionRatio)
+                .param("checkIn", Date.valueOf(checkIn))
+                .param("checkOut", Date.valueOf(checkOut))
+                .param("total", totalAmountTry)
+                .param("deposit", depositAmountTry)
+                .param("holdExpiresAt", Timestamp.from(holdExpiresAt))
+                .param("now", Timestamp.from(now))
+                .update();
+        return new ReservationResponse(
+                id,
+                propertyId,
+                guestName,
+                guestPhone,
+                channel,
+                agencyCommissionRatio,
+                checkIn,
+                checkOut,
+                ReservationStatus.HOLD,
+                totalAmountTry,
+                depositAmountTry,
+                holdExpiresAt,
+                now,
+                now);
+    }
+
+    public Optional<ReservationResponse> findById(UUID id) {
+        return jdbc.sql(baseSelect() + " WHERE id = :id")
+                .param("id", id)
+                .query(this::mapRow)
+                .optional();
+    }
+
+    public Optional<ReservationResponse> findByIdForUpdate(UUID id) {
+        return jdbc.sql(baseSelect() + " WHERE id = :id FOR UPDATE")
+                .param("id", id)
+                .query(this::mapRow)
+                .optional();
+    }
+
+    public int updateStatus(UUID id, ReservationStatus expectedStatus, ReservationStatus newStatus, Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET status = :newStatus,
+                       version = version + 1,
+                       updated_at = :now
+                 WHERE id = :id AND status = :expectedStatus
+                """)
+                .param("newStatus", newStatus.name())
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("expectedStatus", expectedStatus.name())
+                .update();
+    }
+
+    /**
+     * Sweeps expired HOLD rows while skipping any reservation that has an active PENDING or UNKNOWN
+     * deposit payment intent in flight.
+     */
+    public List<ExpiredHoldRow> expireOverdueHolds(Instant now, int limit) {
+        return jdbc.sql("""
+                WITH due AS (
+                    SELECT r.id
+                      FROM reservations r
+                     WHERE r.status = 'HOLD'
+                       AND r.hold_expires_at <= :now
+                       AND NOT EXISTS (
+                           SELECT 1
+                             FROM payment_intents pi
+                            WHERE pi.reservation_id = r.id
+                              AND pi.kind = 'DEPOSIT'
+                              AND pi.status IN ('PENDING', 'UNKNOWN')
+                       )
+                     ORDER BY r.hold_expires_at ASC
+                     LIMIT :limit
+                       FOR UPDATE OF r SKIP LOCKED
+                )
+                UPDATE reservations r
+                   SET status = 'EXPIRED',
+                       version = r.version + 1,
+                       updated_at = :now
+                  FROM due
+                 WHERE r.id = due.id
+                RETURNING r.id, r.property_id
+                """)
+                .param("now", Timestamp.from(now))
+                .param("limit", limit)
+                .query((rs, rowNum) -> new ExpiredHoldRow(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("property_id", UUID.class)))
+                .list();
+    }
+
+    public List<PaymentIntentSummary> findPaymentSummaries(UUID reservationId) {
+        return jdbc.sql("""
+                SELECT id, kind, amount_try, method, provider_tx_id, status, settled_at, failure_reason
+                  FROM payment_intents
+                 WHERE reservation_id = :reservationId
+                 ORDER BY created_at ASC
+                """)
+                .param("reservationId", reservationId)
+                .query((rs, rowNum) -> {
+                    Timestamp settled = rs.getTimestamp("settled_at");
+                    return new PaymentIntentSummary(
+                            rs.getObject("id", UUID.class),
+                            rs.getString("kind"),
+                            rs.getBigDecimal("amount_try"),
+                            rs.getString("method"),
+                            rs.getString("provider_tx_id"),
+                            rs.getString("status"),
+                            settled != null ? settled.toInstant() : null,
+                            rs.getString("failure_reason"));
+                })
+                .list();
+    }
+
+    private String baseSelect() {
+        return """
+                SELECT id, property_id, guest_name, guest_phone, channel, agency_commission_ratio,
+                       lower(stay_period) AS check_in, upper(stay_period) AS check_out,
+                       status, total_amount_try, deposit_amount_try, hold_expires_at, created_at, updated_at
+                  FROM reservations
+                """;
+    }
+
+    private ReservationResponse mapRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        Timestamp holdExp = rs.getTimestamp("hold_expires_at");
+        return new ReservationResponse(
+                rs.getObject("id", UUID.class),
+                rs.getObject("property_id", UUID.class),
+                rs.getString("guest_name"),
+                rs.getString("guest_phone"),
+                BookingChannel.valueOf(rs.getString("channel")),
+                rs.getBigDecimal("agency_commission_ratio"),
+                rs.getDate("check_in").toLocalDate(),
+                rs.getDate("check_out").toLocalDate(),
+                ReservationStatus.valueOf(rs.getString("status")),
+                rs.getBigDecimal("total_amount_try"),
+                rs.getBigDecimal("deposit_amount_try"),
+                holdExp != null ? holdExp.toInstant() : null,
+                rs.getTimestamp("created_at").toInstant(),
+                rs.getTimestamp("updated_at").toInstant());
+    }
+}
