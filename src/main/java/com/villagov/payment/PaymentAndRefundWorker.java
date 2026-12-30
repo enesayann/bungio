@@ -183,7 +183,7 @@ public class PaymentAndRefundWorker {
         }
 
         UUID tenantId = refund.tenantId();
-        boolean revenueRecognized = ledgerService.hasRemainderRevenuePosted(tenantId, refund.reservationId());
+        boolean revenueRecognized = ledgerService.hasRevenueRecognized(tenantId, refund.reservationId());
 
         LedgerAccountCode sourceAccount = revenueRecognized
                 ? LedgerAccountCode.BOOKING_REVENUE

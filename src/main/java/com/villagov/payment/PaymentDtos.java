@@ -1,6 +1,7 @@
 package com.villagov.payment;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -11,9 +12,14 @@ public final class PaymentDtos {
     private PaymentDtos() {}
 
     public record PayReservationRequest(
-            @NotNull PaymentKind kind,
+            PaymentKind kind,
             @NotNull PaymentMethod method,
-            @DecimalMin("0.01") BigDecimal amountTry) {}
+            @NotNull @DecimalMin("0.01") @Digits(integer = 10, fraction = 2) BigDecimal amountTry) {
+
+        public PayReservationRequest(PaymentMethod method, BigDecimal amountTry) {
+            this(PaymentKind.PAYMENT, method, amountTry);
+        }
+    }
 
     public record PaymentResponse(
             UUID paymentIntentId,
@@ -26,6 +32,17 @@ public final class PaymentDtos {
             String reservationStatus,
             Instant settledAt,
             String message) {}
+
+    public record CancelPreviewResponse(
+            UUID reservationId,
+            long daysBeforeCheckIn,
+            BigDecimal paidTry,
+            BigDecimal suggestedRetainedTry,
+            BigDecimal suggestedRefundTry) {}
+
+    public record CancelReservationRequest(
+            @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal refundAmountTry,
+            @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal expectedPaidTry) {}
 
     public record CancelReservationResponse(
             UUID reservationId,

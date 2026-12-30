@@ -3,6 +3,7 @@ package com.villagov.reservation;
 import com.villagov.reservation.ReservationDtos.PaymentIntentSummary;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -59,7 +60,7 @@ public class ReservationRepository {
             LocalDate checkIn,
             LocalDate checkOut,
             BigDecimal totalAmountTry,
-            BigDecimal depositAmountTry,
+            BigDecimal cancelDepositRatio,
             String notes,
             Instant holdExpiresAt,
             Instant now) {
@@ -67,11 +68,11 @@ public class ReservationRepository {
                 INSERT INTO reservations (
                     id, tenant_id, property_id, public_token, guest_name, guest_phone, channel,
                     agency_commission_ratio, stay_period, status, total_amount_try, deposit_amount_try,
-                    notes, hold_expires_at, version, created_at, updated_at
+                    cancel_deposit_ratio, notes, hold_expires_at, version, created_at, updated_at
                 ) VALUES (
                     :id, :tenantId, :propertyId, :publicToken, :guestName, :guestPhone, :channel,
-                    :commissionRatio, daterange(:checkIn, :checkOut, '[)'), 'HOLD', :total, :deposit,
-                    :notes, :holdExpiresAt, 0, :now, :now
+                    :commissionRatio, daterange(:checkIn, :checkOut, '[)'), 'HOLD', :total, NULL,
+                    :cancelDepositRatio, :notes, :holdExpiresAt, 0, :now, :now
                 )
                 """)
                 .param("id", id)
@@ -85,11 +86,12 @@ public class ReservationRepository {
                 .param("checkIn", Date.valueOf(checkIn))
                 .param("checkOut", Date.valueOf(checkOut))
                 .param("total", totalAmountTry)
-                .param("deposit", depositAmountTry)
+                .param("cancelDepositRatio", cancelDepositRatio)
                 .param("notes", notes)
                 .param("holdExpiresAt", Timestamp.from(holdExpiresAt))
                 .param("now", Timestamp.from(now))
                 .update();
+        BigDecimal zero = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         return new ReservationResponse(
                 id,
                 propertyId,
@@ -102,7 +104,9 @@ public class ReservationRepository {
                 checkOut,
                 ReservationStatus.HOLD,
                 totalAmountTry,
-                depositAmountTry,
+                zero,
+                totalAmountTry,
+                cancelDepositRatio,
                 notes,
                 holdExpiresAt,
                 now,
@@ -110,7 +114,7 @@ public class ReservationRepository {
     }
 
     public Optional<ReservationResponse> findById(UUID tenantId, UUID id) {
-        return jdbc.sql(baseSelect() + " WHERE id = :id AND tenant_id = :tenantId")
+        return jdbc.sql(baseSelect() + " WHERE r.id = :id AND r.tenant_id = :tenantId")
                 .param("id", id)
                 .param("tenantId", tenantId)
                 .query(this::mapRow)
@@ -118,7 +122,7 @@ public class ReservationRepository {
     }
 
     public Optional<ReservationResponse> findByIdForUpdate(UUID tenantId, UUID id) {
-        return jdbc.sql(baseSelect() + " WHERE id = :id AND tenant_id = :tenantId FOR UPDATE")
+        return jdbc.sql(baseSelect() + " WHERE r.id = :id AND r.tenant_id = :tenantId FOR UPDATE OF r")
                 .param("id", id)
                 .param("tenantId", tenantId)
                 .query(this::mapRow)
@@ -126,7 +130,7 @@ public class ReservationRepository {
     }
 
     public Optional<ReservationWithTenant> findByPublicToken(String publicToken) {
-        return jdbc.sql(baseSelect() + " WHERE public_token = :token")
+        return jdbc.sql(baseSelect() + " WHERE r.public_token = :token")
                 .param("token", publicToken)
                 .query((rs, rowNum) -> new ReservationWithTenant(
                         rs.getObject("tenant_id", UUID.class), mapRow(rs, rowNum)))
@@ -141,37 +145,37 @@ public class ReservationRepository {
             LocalDate to,
             String queryText,
             int limit) {
-        StringBuilder sql = new StringBuilder(baseSelect()).append(" WHERE tenant_id = :tenantId");
+        StringBuilder sql = new StringBuilder(baseSelect()).append(" WHERE r.tenant_id = :tenantId");
         Map<String, Object> params = new HashMap<>();
         params.put("tenantId", tenantId);
 
         if (propertyId != null) {
-            sql.append(" AND property_id = :propertyId");
+            sql.append(" AND r.property_id = :propertyId");
             params.put("propertyId", propertyId);
         }
         if (status != null) {
-            sql.append(" AND status = :status");
+            sql.append(" AND r.status = :status");
             params.put("status", status.name());
         }
         if (from != null && to != null && to.isAfter(from)) {
-            sql.append(" AND stay_period && daterange(:fromDate, :toDate, '[)')");
+            sql.append(" AND r.stay_period && daterange(:fromDate, :toDate, '[)')");
             params.put("fromDate", Date.valueOf(from));
             params.put("toDate", Date.valueOf(to));
         } else {
             if (from != null) {
-                sql.append(" AND upper(stay_period) > :fromDate");
+                sql.append(" AND upper(r.stay_period) > :fromDate");
                 params.put("fromDate", Date.valueOf(from));
             }
             if (to != null) {
-                sql.append(" AND lower(stay_period) < :toDate");
+                sql.append(" AND lower(r.stay_period) < :toDate");
                 params.put("toDate", Date.valueOf(to));
             }
         }
         if (queryText != null && !queryText.isBlank()) {
-            sql.append(" AND (LOWER(guest_name) LIKE :q OR LOWER(guest_phone) LIKE :q)");
+            sql.append(" AND (LOWER(r.guest_name) LIKE :q OR LOWER(r.guest_phone) LIKE :q)");
             params.put("q", "%" + queryText.trim().toLowerCase() + "%");
         }
-        sql.append(" ORDER BY created_at DESC LIMIT :limit");
+        sql.append(" ORDER BY r.created_at DESC LIMIT :limit");
         params.put("limit", Math.max(1, Math.min(limit, 500)));
 
         var spec = jdbc.sql(sql.toString());
@@ -190,6 +194,30 @@ public class ReservationRepository {
                        updated_at = :now
                  WHERE id = :id AND tenant_id = :tenantId AND status = :expectedStatus
                 """)
+                .param("newStatus", newStatus.name())
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .param("expectedStatus", expectedStatus.name())
+                .update();
+    }
+
+    public int updateTotalAndStatus(
+            UUID tenantId,
+            UUID id,
+            BigDecimal newTotalAmountTry,
+            ReservationStatus expectedStatus,
+            ReservationStatus newStatus,
+            Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET total_amount_try = :total,
+                       status = :newStatus,
+                       version = version + 1,
+                       updated_at = :now
+                 WHERE id = :id AND tenant_id = :tenantId AND status = :expectedStatus
+                """)
+                .param("total", newTotalAmountTry)
                 .param("newStatus", newStatus.name())
                 .param("now", Timestamp.from(now))
                 .param("id", id)
@@ -260,7 +288,7 @@ public class ReservationRepository {
                            SELECT 1
                              FROM payment_intents pi
                             WHERE pi.reservation_id = r.id
-                              AND pi.kind = 'DEPOSIT'
+                              AND pi.kind <> 'REFUND'
                               AND pi.status IN ('PENDING', 'UNKNOWN')
                        )
                      ORDER BY r.hold_expires_at ASC
@@ -310,15 +338,28 @@ public class ReservationRepository {
 
     private String baseSelect() {
         return """
-                SELECT id, tenant_id, property_id, public_token, guest_name, guest_phone, channel,
-                       agency_commission_ratio, lower(stay_period) AS check_in, upper(stay_period) AS check_out,
-                       status, total_amount_try, deposit_amount_try, notes, hold_expires_at, created_at, updated_at
-                  FROM reservations
+                SELECT r.id, r.tenant_id, r.property_id, r.public_token, r.guest_name, r.guest_phone, r.channel,
+                       r.agency_commission_ratio, lower(r.stay_period) AS check_in, upper(r.stay_period) AS check_out,
+                       r.status, r.total_amount_try, r.cancel_deposit_ratio,
+                       COALESCE((
+                           SELECT SUM(CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END)
+                             FROM payment_intents pi
+                            WHERE pi.reservation_id = r.id
+                              AND pi.status = 'SUCCEEDED'
+                       ), 0.00) AS paid_amount_try,
+                       r.notes, r.hold_expires_at, r.created_at, r.updated_at
+                  FROM reservations r
                 """;
     }
 
     private ReservationResponse mapRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
         Timestamp holdExp = rs.getTimestamp("hold_expires_at");
+        ReservationStatus status = ReservationStatus.valueOf(rs.getString("status"));
+        BigDecimal total = rs.getBigDecimal("total_amount_try").setScale(2, RoundingMode.HALF_UP);
+        BigDecimal paid = rs.getBigDecimal("paid_amount_try").setScale(2, RoundingMode.HALF_UP);
+        BigDecimal remaining = (status == ReservationStatus.CANCELLED || status == ReservationStatus.EXPIRED)
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : total.subtract(paid).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
         return new ReservationResponse(
                 rs.getObject("id", UUID.class),
                 rs.getObject("property_id", UUID.class),
@@ -329,9 +370,11 @@ public class ReservationRepository {
                 rs.getBigDecimal("agency_commission_ratio"),
                 rs.getDate("check_in").toLocalDate(),
                 rs.getDate("check_out").toLocalDate(),
-                ReservationStatus.valueOf(rs.getString("status")),
-                rs.getBigDecimal("total_amount_try"),
-                rs.getBigDecimal("deposit_amount_try"),
+                status,
+                total,
+                paid,
+                remaining,
+                rs.getBigDecimal("cancel_deposit_ratio").setScale(2, RoundingMode.HALF_UP),
                 rs.getString("notes"),
                 holdExp != null ? holdExp.toInstant() : null,
                 rs.getTimestamp("created_at").toInstant(),

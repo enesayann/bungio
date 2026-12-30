@@ -82,18 +82,19 @@ class ReviewHardeningIntegrationTest extends AbstractIntegrationTest {
         UUID intentIdA = UUID.randomUUID();
         String txIdA = "VG-CRASH-OK-" + intentIdA;
         Instant staleTime = Instant.now().minusSeconds(120);
+        BigDecimal amountA = new BigDecimal("4800.00");
         paymentIntentRepo.insert(
                 intentIdA,
                 DEFAULT_TEST_TENANT_ID,
                 holdA.id(),
-                PaymentKind.DEPOSIT,
-                holdA.depositAmountTry(),
+                PaymentKind.PAYMENT,
+                amountA,
                 PaymentMethod.POS,
                 txIdA,
                 PaymentStatus.PENDING,
                 null,
                 staleTime);
-        mockBankGateway.charge(txIdA, holdA.depositAmountTry(), MockBankMode.SUCCESS);
+        mockBankGateway.charge(txIdA, amountA, MockBankMode.SUCCESS);
 
         int recoveredA = paymentWorker.pollStalePendingPayments(50, 60);
         assertThat(recoveredA).isGreaterThanOrEqualTo(1);
@@ -112,8 +113,8 @@ class ReviewHardeningIntegrationTest extends AbstractIntegrationTest {
                 intentIdB,
                 DEFAULT_TEST_TENANT_ID,
                 holdB.id(),
-                PaymentKind.DEPOSIT,
-                holdB.depositAmountTry(),
+                PaymentKind.PAYMENT,
+                new BigDecimal("4800.00"),
                 PaymentMethod.IBAN,
                 txIdB,
                 PaymentStatus.PENDING,

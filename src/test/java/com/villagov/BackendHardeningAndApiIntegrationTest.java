@@ -64,8 +64,8 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
         LocalDate checkIn = LocalDate.now(ISTANBUL).plusDays(3); // < 7 days -> 50% deposit retained (3,000 TL)
         ReservationResponse hold = createHold(prop.id(), "Karma Odeme Misafir", checkIn, checkIn.plusDays(2));
         // Total = 20,000 TL; Deposit = 6,000 TL (CASH); Remainder = 14,000 TL (IBAN)
-        pay(hold.id(), PaymentKind.DEPOSIT, PaymentMethod.CASH, null);
-        pay(hold.id(), PaymentKind.REMAINDER, PaymentMethod.IBAN, null);
+        pay(hold.id(), PaymentMethod.CASH, new BigDecimal("6000.00"), null);
+        pay(hold.id(), PaymentMethod.IBAN, new BigDecimal("14000.00"), null);
 
         HttpHeaders ch = new HttpHeaders();
         ch.set("Idempotency-Key", "mix-cxl-" + hold.id());
@@ -103,9 +103,9 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
         LocalDate checkIn = LocalDate.now(ISTANBUL).plusDays(14);
         ReservationResponse hold = createHold(prop.id(), "Timeout Misafir", checkIn, checkIn.plusDays(2));
 
-        pay(hold.id(), PaymentKind.DEPOSIT, PaymentMethod.IBAN, null);
+        pay(hold.id(), PaymentMethod.IBAN, new BigDecimal("6000.00"), null);
         ResponseEntity<PaymentResponse> remResp = pay(
-                hold.id(), PaymentKind.REMAINDER, PaymentMethod.POS, "TIMEOUT_WITH_DEBIT");
+                hold.id(), PaymentMethod.POS, new BigDecimal("14000.00"), "TIMEOUT_WITH_DEBIT");
         assertThat(remResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
 
         // Attempting to cancel while REMAINDER is UNKNOWN at bank must fail with 409 PAYMENT_IN_FLIGHT
@@ -139,7 +139,7 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
         PropertyResponse prop = createProperty("WRK-" + UUID.randomUUID().toString().substring(0, 8));
         LocalDate checkIn = LocalDate.now(ISTANBUL).plusDays(15);
         ReservationResponse hold = createHold(prop.id(), "Worker Lease Misafir", checkIn, checkIn.plusDays(2));
-        pay(hold.id(), PaymentKind.DEPOSIT, PaymentMethod.IBAN, null);
+        pay(hold.id(), PaymentMethod.IBAN, new BigDecimal("6000.00"), null);
 
         HttpHeaders ch = new HttpHeaders();
         ch.set("Idempotency-Key", "wrk-cxl-" + hold.id());
@@ -204,7 +204,7 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
         badMock.set("X-Mock-Bank-Mode", "NOT_A_REAL_MODE");
         ResponseEntity<String> mockResp = rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, PaymentMethod.IBAN, null), badMock),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00")), badMock),
                 String.class,
                 validHold.id());
         assertThat(mockResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -267,7 +267,7 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
 
         // Same dates can immediately be booked after manual release!
         ReservationResponse rebooked = createHold(prop.id(), "Yeni Misafir", checkIn, checkIn.plusDays(2));
-        pay(rebooked.id(), PaymentKind.DEPOSIT, PaymentMethod.CASH, null);
+        pay(rebooked.id(), PaymentMethod.CASH, new BigDecimal("6000.00"), null);
 
         // GET /api/v1/ledger/entries & GET /api/v1/reconciliation/runs
         List<JournalEntryResponse> entries = rest.exchange(
@@ -346,7 +346,7 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
     }
 
     private ResponseEntity<PaymentResponse> pay(
-            UUID resId, PaymentKind kind, PaymentMethod method, String mockMode) {
+            UUID resId, PaymentMethod method, BigDecimal amountTry, String mockMode) {
         HttpHeaders h = new HttpHeaders();
         h.set("Idempotency-Key", "pay-" + UUID.randomUUID());
         if (mockMode != null) {
@@ -354,7 +354,7 @@ class BackendHardeningAndApiIntegrationTest extends AbstractIntegrationTest {
         }
         return rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(kind, method, null), h),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, method, amountTry), h),
                 PaymentResponse.class,
                 resId);
     }

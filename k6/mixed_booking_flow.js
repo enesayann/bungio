@@ -109,7 +109,7 @@ export default function (data) {
   const resId = holdRes.json('id');
   const payRes = http.post(
     `${BASE_URL}/api/v1/reservations/${resId}/payments`,
-    JSON.stringify({ kind: 'DEPOSIT', method: 'IBAN' }),
+    JSON.stringify({ kind: 'PAYMENT', method: 'IBAN', amountTry: 6000.0 }),
     {
       headers: {
         'Content-Type': 'application/json',

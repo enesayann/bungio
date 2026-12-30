@@ -2,6 +2,7 @@ package com.villagov.reservation;
 
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -23,7 +24,8 @@ public final class ReservationDtos {
             @NotNull LocalDate checkIn,
             @NotNull LocalDate checkOut,
             @DecimalMin("0.00") @DecimalMax("0.50") BigDecimal agencyCommissionRatio,
-            @Size(max = 500) String notes) {
+            @Size(max = 500) String notes,
+            @DecimalMin("1.00") @Digits(integer = 10, fraction = 2) BigDecimal totalAmountTry) {
 
         public CreateHoldRequest(
                 UUID propertyId,
@@ -33,11 +35,26 @@ public final class ReservationDtos {
                 LocalDate checkIn,
                 LocalDate checkOut,
                 BigDecimal agencyCommissionRatio) {
-            this(propertyId, guestName, guestPhone, channel, checkIn, checkOut, agencyCommissionRatio, null);
+            this(propertyId, guestName, guestPhone, channel, checkIn, checkOut, agencyCommissionRatio, null, null);
+        }
+
+        public CreateHoldRequest(
+                UUID propertyId,
+                String guestName,
+                String guestPhone,
+                BookingChannel channel,
+                LocalDate checkIn,
+                LocalDate checkOut,
+                BigDecimal agencyCommissionRatio,
+                String notes) {
+            this(propertyId, guestName, guestPhone, channel, checkIn, checkOut, agencyCommissionRatio, notes, null);
         }
     }
 
     public record UpdateReservationNotesRequest(@Size(max = 500) String notes) {}
+
+    public record UpdateReservationTotalRequest(
+            @NotNull @DecimalMin("1.00") @Digits(integer = 10, fraction = 2) BigDecimal totalAmountTry) {}
 
     public record ReservationResponse(
             UUID id,
@@ -51,7 +68,9 @@ public final class ReservationDtos {
             LocalDate checkOut,
             ReservationStatus status,
             BigDecimal totalAmountTry,
-            BigDecimal depositAmountTry,
+            BigDecimal paidAmountTry,
+            BigDecimal remainingAmountTry,
+            BigDecimal cancelDepositRatio,
             String notes,
             Instant holdExpiresAt,
             Instant createdAt,

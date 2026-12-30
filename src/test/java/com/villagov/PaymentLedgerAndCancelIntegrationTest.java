@@ -56,7 +56,7 @@ class PaymentLedgerAndCancelIntegrationTest extends AbstractIntegrationTest {
         payHeaders.set("X-Mock-Bank-Mode", "TIMEOUT_WITH_DEBIT");
         ResponseEntity<PaymentResponse> payResp = rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, PaymentMethod.POS, null), payHeaders),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.POS, new BigDecimal("6000.00")), payHeaders),
                 PaymentResponse.class,
                 hold.id());
         assertThat(payResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
@@ -92,8 +92,8 @@ class PaymentLedgerAndCancelIntegrationTest extends AbstractIntegrationTest {
         ReservationResponse hold = createHold(prop.id(), BookingChannel.AGENCY, checkIn, checkIn.plusDays(2));
         // 2 nights * 10,000 = 20,000 TL; deposit = 6,000 TL; remainder = 14,000 TL; agency 10% = 2,000 TL
 
-        paySync(hold.id(), PaymentKind.DEPOSIT, PaymentMethod.IBAN, "agy-dep-" + hold.id());
-        PaymentResponse rem = paySync(hold.id(), PaymentKind.REMAINDER, PaymentMethod.IBAN, "agy-rem-" + hold.id());
+        paySync(hold.id(), PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00"), "agy-dep-" + hold.id());
+        PaymentResponse rem = paySync(hold.id(), PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("14000.00"), "agy-rem-" + hold.id());
         assertThat(rem.reservationStatus()).isEqualTo("PAID_IN_FULL");
 
         TrialBalanceResponse tb = rest.getForObject("/api/v1/ledger/trial-balance", TrialBalanceResponse.class);
@@ -111,7 +111,7 @@ class PaymentLedgerAndCancelIntegrationTest extends AbstractIntegrationTest {
         LocalDate todayIst = LocalDate.now(ZoneId.of("Europe/Istanbul"));
         LocalDate nearCheckIn = todayIst.plusDays(3);
         ReservationResponse hold = createHold(prop.id(), BookingChannel.WEB, nearCheckIn, nearCheckIn.plusDays(2));
-        paySync(hold.id(), PaymentKind.DEPOSIT, PaymentMethod.IBAN, "cxl-dep-" + hold.id());
+        paySync(hold.id(), PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00"), "cxl-dep-" + hold.id());
 
         // Cancel 3 days before check-in -> 50% deposit refunded (3,000 TL), 50% retained (3,000 TL)
         HttpHeaders ch = new HttpHeaders();
@@ -137,7 +137,7 @@ class PaymentLedgerAndCancelIntegrationTest extends AbstractIntegrationTest {
         // Post-check-in cancellation must be rejected with 409
         PropertyResponse prop2 = createProperty("CHK-" + UUID.randomUUID().toString().substring(0, 8));
         ReservationResponse todayHold = createHold(prop2.id(), BookingChannel.WEB, todayIst, todayIst.plusDays(1));
-        paySync(todayHold.id(), PaymentKind.DEPOSIT, PaymentMethod.CASH, "chk-cash-" + todayHold.id());
+        paySync(todayHold.id(), PaymentKind.PAYMENT, PaymentMethod.CASH, new BigDecimal("3000.00"), "chk-cash-" + todayHold.id());
 
         HttpHeaders ch2 = new HttpHeaders();
         ch2.set("Idempotency-Key", "chk-cancel-" + todayHold.id());
@@ -163,12 +163,12 @@ class PaymentLedgerAndCancelIntegrationTest extends AbstractIntegrationTest {
         return resp.getBody();
     }
 
-    private PaymentResponse paySync(UUID resId, PaymentKind kind, PaymentMethod method, String key) {
+    private PaymentResponse paySync(UUID resId, PaymentKind kind, PaymentMethod method, BigDecimal amountTry, String key) {
         HttpHeaders h = new HttpHeaders();
         h.set("Idempotency-Key", key);
         ResponseEntity<PaymentResponse> resp = rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(kind, method, null), h),
+                new HttpEntity<>(new PayReservationRequest(kind, method, amountTry), h),
                 PaymentResponse.class,
                 resId);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);

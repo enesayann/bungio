@@ -8,6 +8,8 @@ import com.villagov.ledger.LedgerAccountCode;
 import com.villagov.ledger.LedgerDtos.PostingLine;
 import com.villagov.ledger.LedgerService;
 import com.villagov.outbox.OutboxService;
+import com.villagov.payment.PaymentDtos.CancelPreviewResponse;
+import com.villagov.payment.PaymentDtos.CancelReservationRequest;
 import com.villagov.payment.PaymentDtos.CancelReservationResponse;
 import com.villagov.payment.PaymentIntentRepository.PaymentIntentRow;
 import com.villagov.property.AvailabilityCacheService;
@@ -22,7 +24,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,6 +39,11 @@ public class CancelService {
     private static final String SCOPE_CANCEL = "CANCEL_RESERVATION";
 
     private record RefundLeg(PaymentMethod method, BigDecimal amountTry) {}
+
+    private record CancellationSuggestion(
+            long daysBefore, BigDecimal paidTry, BigDecimal suggestedRetainedTry, BigDecimal suggestedRefundTry) {}
+
+    private record CancelOutcome(CancelReservationResponse response, UUID propertyId) {}
 
     private final ReservationRepository reservationRepo;
     private final PaymentIntentRepository intentRepo;
@@ -68,9 +76,53 @@ public class CancelService {
         this.businessZoneId = businessZoneId;
     }
 
-    public CancelReservationResponse cancel(UUID reservationId, String idempotencyKey) {
+    public CancelPreviewResponse preview(UUID reservationId) {
         UUID tenantId = TenantContext.requireTenantId();
-        String hash = idempotencyService.hashPayload(Map.of("reservationId", reservationId.toString()));
+        ReservationResponse res = reservationRepo.findById(tenantId, reservationId)
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
+        if (res.status() != ReservationStatus.CONFIRMED && res.status() != ReservationStatus.PAID_IN_FULL) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "CANCELLATION_NOT_ALLOWED",
+                    "Only CONFIRMED or PAID_IN_FULL reservations can be cancelled, current: " + res.status());
+        }
+        LocalDate todayIstanbul = LocalDate.ofInstant(clock.instant(), businessZoneId);
+        long daysBefore = ChronoUnit.DAYS.between(todayIstanbul, res.checkIn());
+        if (daysBefore <= 0) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "CANCELLATION_AFTER_CHECKIN_NOT_ALLOWED",
+                    "Cancellation is not allowed on or after check-in date (" + res.checkIn() + ").");
+        }
+        List<PaymentIntentRow> history = intentRepo.findByReservationId(tenantId, res.id());
+        CancellationSuggestion suggestion = computeSuggestion(res, history, daysBefore);
+        return new CancelPreviewResponse(
+                res.id(),
+                suggestion.daysBefore(),
+                suggestion.paidTry(),
+                suggestion.suggestedRetainedTry(),
+                suggestion.suggestedRefundTry());
+    }
+
+    public CancelReservationResponse cancel(UUID reservationId, String idempotencyKey) {
+        return cancel(reservationId, idempotencyKey, null);
+    }
+
+    public CancelReservationResponse cancel(
+            UUID reservationId, String idempotencyKey, CancelReservationRequest request) {
+        UUID tenantId = TenantContext.requireTenantId();
+        BigDecimal requestedRefund = (request != null && request.refundAmountTry() != null)
+                ? request.refundAmountTry().setScale(2, RoundingMode.HALF_UP)
+                : null;
+        BigDecimal expectedPaid = (request != null && request.expectedPaidTry() != null)
+                ? request.expectedPaidTry().setScale(2, RoundingMode.HALF_UP)
+                : null;
+
+        String hash = idempotencyService.hashPayload(Map.of(
+                "reservationId", reservationId.toString(),
+                "refundAmountTry", requestedRefund != null ? requestedRefund.toPlainString() : "SUGGESTED",
+                "expectedPaidTry", expectedPaid != null ? expectedPaid.toPlainString() : "ANY"));
         AcquireResult acquired = idempotencyService.acquire(SCOPE_CANCEL, idempotencyKey, hash);
         if (acquired.replay()) {
             return idempotencyService.deserialize(
@@ -79,7 +131,7 @@ public class CancelService {
 
         try {
             CancelOutcome result = txTemplate.execute(status -> {
-                CancelOutcome r = executeCancel(tenantId, reservationId);
+                CancelOutcome r = executeCancel(tenantId, reservationId, requestedRefund, expectedPaid);
                 idempotencyService.completeInCurrentTx(
                         SCOPE_CANCEL, idempotencyKey, HttpStatus.OK.value(), r.response());
                 return r;
@@ -92,9 +144,8 @@ public class CancelService {
         }
     }
 
-    private record CancelOutcome(CancelReservationResponse response, UUID propertyId) {}
-
-    private CancelOutcome executeCancel(UUID tenantId, UUID reservationId) {
+    private CancelOutcome executeCancel(
+            UUID tenantId, UUID reservationId, BigDecimal requestedRefund, BigDecimal expectedPaid) {
         ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
@@ -122,6 +173,33 @@ public class CancelService {
                     "Cancellation is not allowed on or after check-in date (" + res.checkIn() + ").");
         }
 
+        List<PaymentIntentRow> history = intentRepo.findByReservationId(tenantId, res.id());
+        CancellationSuggestion suggestion = computeSuggestion(res, history, daysBefore);
+        BigDecimal totalPaid = suggestion.paidTry();
+
+        if (expectedPaid != null && expectedPaid.compareTo(totalPaid) != 0) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "PAID_AMOUNT_CHANGED",
+                    "Paid amount changed from " + expectedPaid.toPlainString()
+                            + " to " + totalPaid.toPlainString() + ". Please review the updated refund amount.");
+        }
+
+        BigDecimal refundAmount;
+        if (requestedRefund != null) {
+            if (requestedRefund.compareTo(BigDecimal.ZERO) < 0 || requestedRefund.compareTo(totalPaid) > 0) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "INVALID_REFUND_AMOUNT",
+                        "Refund amount (" + requestedRefund.toPlainString()
+                                + ") must be between 0.00 and paid amount (" + totalPaid.toPlainString() + ").");
+            }
+            refundAmount = requestedRefund;
+        } else {
+            refundAmount = suggestion.suggestedRefundTry();
+        }
+        BigDecimal retainedFee = totalPaid.subtract(refundAmount).setScale(2, RoundingMode.HALF_UP);
+
         Instant now = clock.instant();
         ReservationStatus priorStatus = res.status();
         int updated = reservationRepo.updateStatus(tenantId, res.id(), priorStatus, ReservationStatus.CANCELLED, now);
@@ -132,33 +210,15 @@ public class CancelService {
                     "Reservation state changed concurrently during cancellation.");
         }
 
-        List<PaymentIntentRow> history = intentRepo.findByReservationId(tenantId, res.id());
-        PaymentMethod depositMethod = history.stream()
-                .filter(p -> p.kind() == PaymentKind.DEPOSIT && p.status() == PaymentStatus.SUCCEEDED)
-                .map(PaymentIntentRow::method)
-                .findFirst()
-                .orElse(PaymentMethod.IBAN);
-        PaymentMethod remainderMethod = history.stream()
-                .filter(p -> p.kind() == PaymentKind.REMAINDER && p.status() == PaymentStatus.SUCCEEDED)
-                .map(PaymentIntentRow::method)
-                .findFirst()
-                .orElse(depositMethod);
+        boolean revenueRecognized = priorStatus == ReservationStatus.PAID_IN_FULL
+                || ledgerService.hasRevenueRecognized(tenantId, res.id());
 
-        BigDecimal retainedFee = daysBefore >= 7
-                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
-                : res.depositAmountTry().multiply(new BigDecimal("0.50")).setScale(2, RoundingMode.HALF_UP);
-
-        BigDecimal totalPaid = priorStatus == ReservationStatus.PAID_IN_FULL
-                ? res.totalAmountTry()
-                : res.depositAmountTry();
-        BigDecimal refundAmount = totalPaid.subtract(retainedFee).setScale(2, RoundingMode.HALF_UP);
-
-        if (priorStatus == ReservationStatus.CONFIRMED && retainedFee.compareTo(BigDecimal.ZERO) > 0) {
+        if (!revenueRecognized && retainedFee.compareTo(BigDecimal.ZERO) > 0) {
             ledgerService.postEntry(
                     tenantId,
                     "CANCELLATION_FEE_RECOGNITION",
                     res.id(),
-                    "50% deposit cancellation fee recognized for reservation " + res.id(),
+                    "Cancellation fee recognized for reservation " + res.id(),
                     List.of(
                             PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, retainedFee),
                             PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, retainedFee)));
@@ -182,9 +242,9 @@ public class CancelService {
             }
         }
 
-        List<RefundLeg> legs = buildRefundLegs(res, priorStatus, depositMethod, remainderMethod, retainedFee, refundAmount);
+        List<RefundLeg> legs = buildRefundLegsLifo(history, refundAmount);
 
-        LedgerAccountCode sourceAccount = priorStatus == ReservationStatus.PAID_IN_FULL
+        LedgerAccountCode sourceAccount = revenueRecognized
                 ? LedgerAccountCode.BOOKING_REVENUE
                 : LedgerAccountCode.DEPOSIT_LIABILITY;
 
@@ -263,34 +323,64 @@ public class CancelService {
                 res.propertyId());
     }
 
-    private List<RefundLeg> buildRefundLegs(
-            ReservationResponse res,
-            ReservationStatus priorStatus,
-            PaymentMethod depositMethod,
-            PaymentMethod remainderMethod,
-            BigDecimal retainedFee,
-            BigDecimal totalRefundAmount) {
+    private CancellationSuggestion computeSuggestion(
+            ReservationResponse res, List<PaymentIntentRow> history, long daysBefore) {
+        List<PaymentIntentRow> settledPayments = history.stream()
+                .filter(p -> p.kind() != PaymentKind.REFUND && p.status() == PaymentStatus.SUCCEEDED)
+                .sorted(Comparator
+                        .comparing(PaymentIntentRow::settledAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(PaymentIntentRow::createdAt))
+                .toList();
+
+        BigDecimal totalPaid = settledPayments.stream()
+                .map(PaymentIntentRow::amountTry)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+
+        BigDecimal retained;
+        if (daysBefore >= 7 || settledPayments.isEmpty()) {
+            retained = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        } else {
+            BigDecimal firstPayment = settledPayments.get(0).amountTry().setScale(2, RoundingMode.HALF_UP);
+            BigDecimal ratioCap = res.totalAmountTry()
+                    .multiply(res.cancelDepositRatio())
+                    .setScale(2, RoundingMode.HALF_UP);
+            retained = firstPayment.min(ratioCap)
+                    .multiply(new BigDecimal("0.50"))
+                    .setScale(2, RoundingMode.HALF_UP);
+        }
+
+        BigDecimal refund = totalPaid.subtract(retained).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        return new CancellationSuggestion(daysBefore, totalPaid, retained, refund);
+    }
+
+    private List<RefundLeg> buildRefundLegsLifo(List<PaymentIntentRow> history, BigDecimal totalRefundAmount) {
         if (totalRefundAmount.compareTo(BigDecimal.ZERO) <= 0) {
             return List.of();
         }
-        if (priorStatus != ReservationStatus.PAID_IN_FULL || depositMethod == remainderMethod) {
-            return List.of(new RefundLeg(depositMethod, totalRefundAmount));
+        List<PaymentIntentRow> lifoPayments = history.stream()
+                .filter(p -> p.kind() != PaymentKind.REFUND && p.status() == PaymentStatus.SUCCEEDED)
+                .sorted(Comparator
+                        .comparing(PaymentIntentRow::settledAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(PaymentIntentRow::createdAt, Comparator.reverseOrder()))
+                .toList();
+
+        BigDecimal remaining = totalRefundAmount.setScale(2, RoundingMode.HALF_UP);
+        Map<PaymentMethod, BigDecimal> mergedByMethod = new LinkedHashMap<>();
+
+        for (PaymentIntentRow payment : lifoPayments) {
+            if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
+                break;
+            }
+            BigDecimal allocate = remaining.min(payment.amountTry().setScale(2, RoundingMode.HALF_UP));
+            if (allocate.compareTo(BigDecimal.ZERO) > 0) {
+                mergedByMethod.merge(payment.method(), allocate, BigDecimal::add);
+                remaining = remaining.subtract(allocate).setScale(2, RoundingMode.HALF_UP);
+            }
         }
 
-        List<RefundLeg> legs = new ArrayList<>(2);
-        BigDecimal remainderPaid = res.totalAmountTry()
-                .subtract(res.depositAmountTry())
-                .setScale(2, RoundingMode.HALF_UP);
-        BigDecimal depositRefund = res.depositAmountTry()
-                .subtract(retainedFee)
-                .setScale(2, RoundingMode.HALF_UP);
-
-        if (depositRefund.compareTo(BigDecimal.ZERO) > 0) {
-            legs.add(new RefundLeg(depositMethod, depositRefund));
-        }
-        if (remainderPaid.compareTo(BigDecimal.ZERO) > 0) {
-            legs.add(new RefundLeg(remainderMethod, remainderPaid));
-        }
-        return legs;
+        return mergedByMethod.entrySet().stream()
+                .map(e -> new RefundLeg(e.getKey(), e.getValue().setScale(2, RoundingMode.HALF_UP)))
+                .toList();
     }
 }

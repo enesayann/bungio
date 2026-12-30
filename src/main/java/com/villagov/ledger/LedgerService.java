@@ -114,16 +114,24 @@ public class LedgerService {
         }
     }
 
-    public boolean hasRemainderRevenuePosted(UUID tenantId, UUID reservationId) {
+    public boolean hasRevenueRecognized(UUID tenantId, UUID reservationId) {
         Integer cnt = jdbc.sql("""
-                SELECT COUNT(*)
-                  FROM payment_intents pi
-                  JOIN ledger_entries le
-                    ON le.tenant_id = pi.tenant_id
-                   AND le.reference_type = 'REMAINDER_PAYMENT'
-                   AND le.reference_id = pi.id
-                 WHERE pi.tenant_id = :tenantId
-                   AND pi.reservation_id = :resId
+                SELECT (
+                    SELECT COUNT(*)
+                      FROM ledger_entries le
+                     WHERE le.tenant_id = :tenantId
+                       AND le.reference_type = 'REVENUE_RECOGNITION'
+                       AND le.reference_id = :resId
+                ) + (
+                    SELECT COUNT(*)
+                      FROM payment_intents pi
+                      JOIN ledger_entries le
+                        ON le.tenant_id = pi.tenant_id
+                       AND le.reference_type = 'REMAINDER_PAYMENT'
+                       AND le.reference_id = pi.id
+                     WHERE pi.tenant_id = :tenantId
+                       AND pi.reservation_id = :resId
+                )
                 """)
                 .param("tenantId", tenantId)
                 .param("resId", reservationId)

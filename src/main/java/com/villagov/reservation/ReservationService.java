@@ -5,6 +5,9 @@ import com.villagov.common.ApiException;
 import com.villagov.common.GlobalExceptionHandler;
 import com.villagov.idempotency.IdempotencyService;
 import com.villagov.idempotency.IdempotencyService.AcquireResult;
+import com.villagov.ledger.LedgerAccountCode;
+import com.villagov.ledger.LedgerDtos.PostingLine;
+import com.villagov.ledger.LedgerService;
 import com.villagov.outbox.OutboxService;
 import com.villagov.payment.PaymentIntentRepository;
 import com.villagov.property.AvailabilityCacheService;
@@ -40,35 +43,41 @@ public class ReservationService {
     private final PropertyService propertyService;
     private final ReservationRepository reservationRepository;
     private final PaymentIntentRepository paymentIntentRepository;
+    private final LedgerService ledgerService;
     private final IdempotencyService idempotencyService;
     private final OutboxService outboxService;
     private final AvailabilityCacheService availabilityCache;
     private final TransactionTemplate txTemplate;
     private final Clock clock;
     private final ZoneId businessZoneId;
-    private final long holdTtlMinutes;
+    private final long operatorHoldTtlMinutes;
+    private final long publicHoldTtlMinutes;
 
     public ReservationService(
             PropertyService propertyService,
             ReservationRepository reservationRepository,
             PaymentIntentRepository paymentIntentRepository,
+            LedgerService ledgerService,
             IdempotencyService idempotencyService,
             OutboxService outboxService,
             AvailabilityCacheService availabilityCache,
             TransactionTemplate txTemplate,
             Clock clock,
             ZoneId businessZoneId,
-            @Value("${villagov.hold-ttl-minutes:15}") long holdTtlMinutes) {
+            @Value("${villagov.hold-ttl.operator-minutes:180}") long operatorHoldTtlMinutes,
+            @Value("${villagov.hold-ttl.public-minutes:15}") long publicHoldTtlMinutes) {
         this.propertyService = propertyService;
         this.reservationRepository = reservationRepository;
         this.paymentIntentRepository = paymentIntentRepository;
+        this.ledgerService = ledgerService;
         this.idempotencyService = idempotencyService;
         this.outboxService = outboxService;
         this.availabilityCache = availabilityCache;
         this.txTemplate = txTemplate;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
-        this.holdTtlMinutes = holdTtlMinutes;
+        this.operatorHoldTtlMinutes = operatorHoldTtlMinutes;
+        this.publicHoldTtlMinutes = publicHoldTtlMinutes;
     }
 
     public record HoldOutcome(int httpStatus, ReservationResponse body) {}
@@ -104,16 +113,17 @@ public class ReservationService {
             return new HoldOutcome(acquired.cachedResponse().httpStatus(), cached);
         }
 
+        boolean isPublicRequest = phoneLimit != null;
         try {
             ReservationResponse created = txTemplate.execute(status -> {
-                if (phoneLimit != null) {
+                if (isPublicRequest) {
                     // Consistent lock order: phone lock before property lock to avoid cross-property deadlocks
                     reservationRepository.lockTenantPhoneForHold(tenantId, phoneLimit.last10Digits());
                 }
                 reservationRepository.lockPropertyForBooking(req.propertyId());
 
                 Instant now = clock.instant();
-                if (phoneLimit != null) {
+                if (isPublicRequest) {
                     int activeOnProperty = reservationRepository.countActiveHoldsForPropertyByPhone(
                             tenantId, req.propertyId(), phoneLimit.last10Digits(), now);
                     if (activeOnProperty >= phoneLimit.maxPerProperty()) {
@@ -139,18 +149,21 @@ public class ReservationService {
                     throw new ApiException(
                             HttpStatus.CONFLICT, "PROPERTY_INACTIVE", "Property is not active.");
                 }
-                BigDecimal total = prop.nightlyRateTry()
+                BigDecimal suggestedTotal = prop.nightlyRateTry()
                         .multiply(BigDecimal.valueOf(nights))
                         .setScale(2, RoundingMode.HALF_UP);
-                BigDecimal deposit = total.multiply(prop.depositRatio())
-                        .setScale(2, RoundingMode.HALF_UP);
+                BigDecimal total = (!isPublicRequest && req.totalAmountTry() != null)
+                        ? req.totalAmountTry().setScale(2, RoundingMode.HALF_UP)
+                        : suggestedTotal;
+                BigDecimal cancelDepositRatio = prop.depositRatio().setScale(2, RoundingMode.HALF_UP);
                 BigDecimal commissionRatio = req.channel() == BookingChannel.AGENCY
                         ? (req.agencyCommissionRatio() != null
                                 ? req.agencyCommissionRatio().setScale(2, RoundingMode.HALF_UP)
                                 : new BigDecimal("0.10"))
                         : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
-                Instant expiresAt = now.plus(holdTtlMinutes, ChronoUnit.MINUTES);
+                long ttlMinutes = isPublicRequest ? publicHoldTtlMinutes : operatorHoldTtlMinutes;
+                Instant expiresAt = now.plus(ttlMinutes, ChronoUnit.MINUTES);
                 UUID reservationId = UUID.randomUUID();
                 String publicToken = generatePublicToken();
                 String cleanNotes = (req.notes() == null || req.notes().isBlank()) ? null : req.notes().trim();
@@ -167,7 +180,7 @@ public class ReservationService {
                         req.checkIn(),
                         req.checkOut(),
                         total,
-                        deposit,
+                        cancelDepositRatio,
                         cleanNotes,
                         expiresAt,
                         now);
@@ -183,7 +196,7 @@ public class ReservationService {
                                 "publicToken", publicToken,
                                 "checkIn", req.checkIn().toString(),
                                 "checkOut", req.checkOut().toString(),
-                                "depositAmountTry", deposit.toPlainString(),
+                                "totalAmountTry", total.toPlainString(),
                                 "holdExpiresAt", expiresAt.toString()));
 
                 idempotencyService.completeInCurrentTx(
@@ -239,6 +252,122 @@ public class ReservationService {
         return reservationRepository.findById(tenantId, reservationId).orElseThrow();
     }
 
+    public ReservationResponse updateTotal(UUID reservationId, BigDecimal newTotalAmountTry) {
+        UUID tenantId = TenantContext.requireTenantId();
+        BigDecimal normalizedNewTotal = newTotalAmountTry.setScale(2, RoundingMode.HALF_UP);
+
+        record TotalOutcome(ReservationResponse response, boolean statusChanged) {}
+
+        TotalOutcome outcome = txTemplate.execute(txStatus -> {
+            ReservationResponse res = reservationRepository.findByIdForUpdate(tenantId, reservationId)
+                    .orElseThrow(() -> new ApiException(
+                            HttpStatus.NOT_FOUND,
+                            "RESERVATION_NOT_FOUND",
+                            "Reservation not found: " + reservationId));
+
+            if (res.status() == ReservationStatus.PAID_IN_FULL) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "ALREADY_PAID_IN_FULL",
+                        "Cannot modify total amount on a PAID_IN_FULL reservation.");
+            }
+            if (res.status() != ReservationStatus.HOLD && res.status() != ReservationStatus.CONFIRMED) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "INVALID_RESERVATION_STATE",
+                        "Total amount can only be modified for HOLD or CONFIRMED reservations, current: "
+                                + res.status());
+            }
+            if (paymentIntentRepository.hasInFlightNonRefundPayment(reservationId)) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "PAYMENT_IN_FLIGHT",
+                        "Cannot modify total amount while a payment is PENDING or UNKNOWN at the bank.");
+            }
+
+            BigDecimal paid = paymentIntentRepository.sumSucceededNonRefundPayments(reservationId);
+            if (normalizedNewTotal.compareTo(paid) < 0) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "TOTAL_BELOW_PAID_AMOUNT",
+                        "New total (" + normalizedNewTotal.toPlainString()
+                                + ") cannot be less than already paid amount (" + paid.toPlainString() + ").");
+            }
+
+            ReservationStatus nextStatus =
+                    (paid.compareTo(BigDecimal.ZERO) > 0 && normalizedNewTotal.compareTo(paid) == 0)
+                            ? ReservationStatus.PAID_IN_FULL
+                            : res.status();
+
+            Instant now = clock.instant();
+            int updated = reservationRepository.updateTotalAndStatus(
+                    tenantId, reservationId, normalizedNewTotal, res.status(), nextStatus, now);
+            if (updated != 1) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "RESERVATION_STATE_CHANGED",
+                        "Reservation state changed concurrently while updating total.");
+            }
+
+            if (nextStatus == ReservationStatus.PAID_IN_FULL) {
+                ledgerService.postEntry(
+                        tenantId,
+                        "REVENUE_RECOGNITION",
+                        res.id(),
+                        "Full stay revenue recognized after total adjustment for reservation " + res.id(),
+                        List.of(
+                                PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, normalizedNewTotal),
+                                PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, normalizedNewTotal)));
+
+                if (res.channel() == BookingChannel.AGENCY
+                        && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
+                    BigDecimal commission = normalizedNewTotal
+                            .multiply(res.agencyCommissionRatio())
+                            .setScale(2, RoundingMode.HALF_UP);
+                    if (commission.compareTo(BigDecimal.ZERO) > 0) {
+                        ledgerService.postEntry(
+                                tenantId,
+                                "AGENCY_COMMISSION_ACCRUAL",
+                                res.id(),
+                                "Agency commission accrued for reservation " + res.id(),
+                                List.of(
+                                        PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
+                                        PostingLine.credit(LedgerAccountCode.AGENCY_PAYABLE, commission)));
+                    }
+                }
+
+                outboxService.enqueueForTenant(
+                        tenantId,
+                        "RESERVATION",
+                        res.id(),
+                        "RESERVATION_PAID_IN_FULL",
+                        Map.of(
+                                "reservationId", res.id().toString(),
+                                "totalAmountTry", normalizedNewTotal.toPlainString(),
+                                "reason", "TOTAL_ADJUSTED_TO_PAID"));
+            }
+
+            outboxService.enqueueForTenant(
+                    tenantId,
+                    "RESERVATION",
+                    res.id(),
+                    "RESERVATION_TOTAL_CHANGED",
+                    Map.of(
+                            "reservationId", res.id().toString(),
+                            "oldTotalAmountTry", res.totalAmountTry().toPlainString(),
+                            "newTotalAmountTry", normalizedNewTotal.toPlainString(),
+                            "status", nextStatus.name()));
+
+            ReservationResponse refreshed = reservationRepository.findById(tenantId, reservationId).orElseThrow();
+            return new TotalOutcome(refreshed, nextStatus != res.status());
+        });
+
+        if (outcome.statusChanged()) {
+            availabilityCache.evictProperty(outcome.response().propertyId());
+        }
+        return outcome.response();
+    }
+
     public ReservationResponse releaseHold(UUID reservationId) {
         UUID tenantId = TenantContext.requireTenantId();
         ReservationResponse released = txTemplate.execute(status -> {
@@ -257,7 +386,7 @@ public class ReservationService {
                         "HOLD_RELEASE_NOT_ALLOWED",
                         "Only HOLD reservations can be manually released, current: " + res.status());
             }
-            if (paymentIntentRepository.hasActivePendingOrUnknownIntent(reservationId)) {
+            if (paymentIntentRepository.hasInFlightNonRefundPayment(reservationId)) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
                         "PAYMENT_IN_FLIGHT",

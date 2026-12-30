@@ -4,6 +4,7 @@ import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import com.villagov.reservation.ReservationDtos.UpdateReservationNotesRequest;
+import com.villagov.reservation.ReservationDtos.UpdateReservationTotalRequest;
 import com.villagov.reservation.ReservationService.HoldOutcome;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
@@ -59,6 +60,12 @@ public class ReservationController {
     public ReservationResponse updateNotes(
             @PathVariable UUID id, @Valid @RequestBody UpdateReservationNotesRequest request) {
         return reservationService.updateNotes(id, request.notes());
+    }
+
+    @PatchMapping("/{id}/total")
+    public ReservationResponse updateTotal(
+            @PathVariable UUID id, @Valid @RequestBody UpdateReservationTotalRequest request) {
+        return reservationService.updateTotal(id, request.totalAmountTry());
     }
 
     @PostMapping("/{id}/release-hold")

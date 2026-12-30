@@ -48,6 +48,13 @@ class OutboxAndReconciliationIntegrationTest extends AbstractIntegrationTest {
 
     @Test
     void outboxDispatcher_deliversWithHmac_andMovesPersistentFailuresToDeadLetter() {
+        // Drain pending outbox events emitted by earlier integration tests in the shared database
+        webhookSimulator.setForceFail(false);
+        jdbc.sql("UPDATE outbox_events SET next_attempt_at = now() - interval '1 second' WHERE status = 'PENDING'")
+                .update();
+        outboxDispatcher.dispatchOnce(500);
+        webhookSimulator.clear();
+
         UUID aggId = UUID.randomUUID();
         UUID eventId = txTemplate.execute(s ->
                 outboxService.enqueue("RESERVATION", aggId, "TEST_EVENT", Map.of("k", "v")));
@@ -104,7 +111,7 @@ class OutboxAndReconciliationIntegrationTest extends AbstractIntegrationTest {
             ph.set("Idempotency-Key", "rec-p-" + UUID.randomUUID());
             PaymentResponse pay = rest.postForEntity(
                     "/api/v1/reservations/{id}/payments",
-                    new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, method, null), ph),
+                    new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, method, new BigDecimal("4000.00")), ph),
                     PaymentResponse.class,
                     hold.id()).getBody();
 
@@ -134,7 +141,7 @@ class OutboxAndReconciliationIntegrationTest extends AbstractIntegrationTest {
         ph5.set("Idempotency-Key", "rec-p5-" + UUID.randomUUID());
         PaymentResponse pay5 = rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, PaymentMethod.POS, null), ph5),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.POS, new BigDecimal("4000.00")), ph5),
                 PaymentResponse.class,
                 hold5.id()).getBody();
         jdbc.sql("UPDATE payment_intents SET settled_at = :ts WHERE id = :id")

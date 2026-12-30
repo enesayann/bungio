@@ -2,6 +2,7 @@ package com.villagov.payment;
 
 import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
+import com.villagov.common.GlobalExceptionHandler;
 import com.villagov.idempotency.IdempotencyService;
 import com.villagov.idempotency.IdempotencyService.AcquireResult;
 import com.villagov.ledger.LedgerAccountCode;
@@ -24,6 +25,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -81,12 +83,18 @@ public class PaymentService {
                     "INVALID_PAYMENT_KIND",
                     "Use POST /api/v1/reservations/{id}/cancel to initiate refunds.");
         }
+        if (req.amountTry() == null || req.amountTry().compareTo(new BigDecimal("0.01")) < 0) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "INVALID_AMOUNT",
+                    "Payment amount must be greater than zero.");
+        }
+        BigDecimal normalizedAmount = req.amountTry().setScale(2, RoundingMode.HALF_UP);
 
         String hash = idempotencyService.hashPayload(Map.of(
                 "reservationId", reservationId.toString(),
-                "kind", req.kind().name(),
                 "method", req.method().name(),
-                "amountTry", req.amountTry() != null ? req.amountTry().toPlainString() : "AUTO"));
+                "amountTry", normalizedAmount.toPlainString()));
 
         AcquireResult acquired = idempotencyService.acquire(SCOPE_PAY, idempotencyKey, hash);
         if (acquired.replay()) {
@@ -98,7 +106,7 @@ public class PaymentService {
         try {
             if (!req.method().isBankChannel()) {
                 PaymentResponse response = txTemplate.execute(status -> {
-                    PaymentResponse resp = processCashPayment(tenantId, reservationId, req);
+                    PaymentResponse resp = processCashPayment(tenantId, reservationId, normalizedAmount);
                     idempotencyService.completeInCurrentTx(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
                     return resp;
                 });
@@ -107,7 +115,8 @@ public class PaymentService {
                 return new PaymentOutcome(HttpStatus.OK.value(), response);
             }
 
-            PendingSetup setup = txTemplate.execute(status -> createPendingBankIntent(tenantId, reservationId, req));
+            PendingSetup setup = txTemplate.execute(
+                    status -> createPendingBankIntent(tenantId, reservationId, req.method(), normalizedAmount));
 
             GatewayOutcome gatewayOutcome = mockBankGateway.charge(
                     setup.intent().providerTxId(), setup.intent().amountTry(), mockBankMode);
@@ -147,27 +156,35 @@ public class PaymentService {
                             "Payment was declined by bank gateway.");
                 }
             };
+        } catch (DataAccessException ex) {
+            idempotencyService.release(SCOPE_PAY, idempotencyKey);
+            if ("23505".equals(GlobalExceptionHandler.extractSqlState(ex))) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "PAYMENT_IN_FLIGHT",
+                        "Another payment is currently PENDING or UNKNOWN for reservation " + reservationId);
+            }
+            throw ex;
         } catch (RuntimeException ex) {
             idempotencyService.release(SCOPE_PAY, idempotencyKey);
             throw ex;
         }
     }
 
-    private PaymentResponse processCashPayment(UUID tenantId, UUID reservationId, PayReservationRequest req) {
+    private PaymentResponse processCashPayment(UUID tenantId, UUID reservationId, BigDecimal amount) {
         ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
-        BigDecimal expectedAmount = validateAndResolveAmount(res, req, now);
-        ensureNoActiveIntentOfKind(reservationId, req.kind());
+        validatePaymentAllowed(res, amount, now);
 
         UUID intentId = UUID.randomUUID();
         PaymentIntentRow intent = intentRepo.insert(
                 intentId,
                 tenantId,
                 reservationId,
-                req.kind(),
-                expectedAmount,
+                PaymentKind.PAYMENT,
+                amount,
                 PaymentMethod.CASH,
                 null,
                 PaymentStatus.SUCCEEDED,
@@ -188,13 +205,13 @@ public class PaymentService {
                 "Cash payment settled to CASH_ON_HAND.");
     }
 
-    private PendingSetup createPendingBankIntent(UUID tenantId, UUID reservationId, PayReservationRequest req) {
+    private PendingSetup createPendingBankIntent(
+            UUID tenantId, UUID reservationId, PaymentMethod method, BigDecimal amount) {
         ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
-        BigDecimal expectedAmount = validateAndResolveAmount(res, req, now);
-        ensureNoActiveIntentOfKind(reservationId, req.kind());
+        validatePaymentAllowed(res, amount, now);
 
         UUID intentId = UUID.randomUUID();
         String providerTxId = "VG-" + intentId;
@@ -202,9 +219,9 @@ public class PaymentService {
                 intentId,
                 tenantId,
                 reservationId,
-                req.kind(),
-                expectedAmount,
-                req.method(),
+                PaymentKind.PAYMENT,
+                amount,
+                method,
                 providerTxId,
                 PaymentStatus.PENDING,
                 null,
@@ -212,58 +229,44 @@ public class PaymentService {
         return new PendingSetup(intent, res.propertyId(), res);
     }
 
-    private void ensureNoActiveIntentOfKind(UUID reservationId, PaymentKind kind) {
-        if (intentRepo.hasActiveIntentOfKind(reservationId, kind)) {
+    private void validatePaymentAllowed(ReservationResponse res, BigDecimal amount, Instant now) {
+        if (res.status() == ReservationStatus.PAID_IN_FULL) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
-                    "PAYMENT_ALREADY_ACTIVE",
-                    "An active or settled " + kind + " payment already exists for reservation " + reservationId);
+                    "ALREADY_PAID_IN_FULL",
+                    "Reservation is already paid in full.");
         }
-    }
-
-    private BigDecimal validateAndResolveAmount(
-            ReservationResponse res, PayReservationRequest req, Instant now) {
-        if (req.kind() == PaymentKind.DEPOSIT) {
-            if (res.status() != ReservationStatus.HOLD) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "INVALID_RESERVATION_STATE",
-                        "Deposit requires reservation in HOLD status, current: " + res.status());
-            }
-            if (res.holdExpiresAt() != null && !res.holdExpiresAt().isAfter(now)) {
-                throw new ApiException(
-                        HttpStatus.CONFLICT, "HOLD_EXPIRED", "Reservation hold has already expired.");
-            }
-            BigDecimal expected = res.depositAmountTry().setScale(2, RoundingMode.HALF_UP);
-            if (req.amountTry() != null && req.amountTry().setScale(2, RoundingMode.HALF_UP).compareTo(expected) != 0) {
-                throw new ApiException(
-                        HttpStatus.UNPROCESSABLE_ENTITY,
-                        "INVALID_AMOUNT",
-                        "Deposit amount must equal " + expected.toPlainString());
-            }
-            return expected;
-        }
-
-        if (res.status() != ReservationStatus.CONFIRMED) {
+        if (res.status() != ReservationStatus.HOLD && res.status() != ReservationStatus.CONFIRMED) {
             throw new ApiException(
                     HttpStatus.CONFLICT,
                     "INVALID_RESERVATION_STATE",
-                    "Remainder payment requires CONFIRMED status, current: " + res.status());
+                    "Payments require HOLD or CONFIRMED status, current: " + res.status());
         }
-        BigDecimal expected = res.totalAmountTry()
-                .subtract(res.depositAmountTry())
-                .setScale(2, RoundingMode.HALF_UP);
-        if (expected.compareTo(BigDecimal.ZERO) <= 0) {
+        if (res.status() == ReservationStatus.HOLD
+                && res.holdExpiresAt() != null
+                && !res.holdExpiresAt().isAfter(now)) {
             throw new ApiException(
-                    HttpStatus.CONFLICT, "NO_REMAINDER_DUE", "No remaining balance due on this reservation.");
+                    HttpStatus.CONFLICT, "HOLD_EXPIRED", "Reservation hold has already expired.");
         }
-        if (req.amountTry() != null && req.amountTry().setScale(2, RoundingMode.HALF_UP).compareTo(expected) != 0) {
+        if (intentRepo.hasInFlightNonRefundPayment(res.id())) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_IN_FLIGHT",
+                    "Another payment is currently PENDING or UNKNOWN for reservation " + res.id());
+        }
+        BigDecimal paid = intentRepo.sumSucceededNonRefundPayments(res.id());
+        BigDecimal remaining = res.totalAmountTry().subtract(paid).setScale(2, RoundingMode.HALF_UP);
+        if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT, "ALREADY_PAID_IN_FULL", "No remaining balance due on this reservation.");
+        }
+        if (amount.compareTo(remaining) > 0) {
             throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
-                    "INVALID_AMOUNT",
-                    "Remainder amount must equal " + expected.toPlainString());
+                    "PAYMENT_EXCEEDS_REMAINING",
+                    "Payment amount (" + amount.toPlainString()
+                            + ") exceeds remaining balance (" + remaining.toPlainString() + ").");
         }
-        return expected;
     }
 
     public PaymentResponse finalizeSuccessfulBankPayment(UUID intentId) {
@@ -297,11 +300,11 @@ public class PaymentService {
                     "Payment intent status changed concurrently: " + intent.id());
         }
 
-        if ((intent.kind() == PaymentKind.DEPOSIT || intent.kind() == PaymentKind.REMAINDER)
+        if (intent.kind() != PaymentKind.REFUND
                 && (res.status() == ReservationStatus.EXPIRED || res.status() == ReservationStatus.CANCELLED)) {
             ledgerService.postEntry(
                     tenantId,
-                    "LATE_DEPOSIT_RECEIPT",
+                    "LATE_PAYMENT_RECEIPT",
                     intent.id(),
                     "Late bank debit received for " + res.status() + " reservation " + res.id(),
                     List.of(
@@ -362,7 +365,65 @@ public class PaymentService {
                 ? LedgerAccountCode.BANK_CLEARING
                 : LedgerAccountCode.CASH_ON_HAND;
 
-        if (intent.kind() == PaymentKind.DEPOSIT) {
+        ledgerService.postEntry(
+                tenantId,
+                "PAYMENT_RECEIPT",
+                intent.id(),
+                "Payment received for reservation " + res.id(),
+                List.of(
+                        PostingLine.debit(assetAccount, intent.amountTry()),
+                        PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, intent.amountTry())));
+
+        BigDecimal totalPaidNow = intentRepo.sumSucceededNonRefundPayments(res.id());
+        if (totalPaidNow.compareTo(res.totalAmountTry()) >= 0) {
+            int updated = reservationRepo.updateStatus(
+                    tenantId, res.id(), res.status(), ReservationStatus.PAID_IN_FULL, now);
+            if (updated != 1) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "RESERVATION_STATE_CHANGED",
+                        "Reservation could not transition to PAID_IN_FULL.");
+            }
+
+            ledgerService.postEntry(
+                    tenantId,
+                    "REVENUE_RECOGNITION",
+                    res.id(),
+                    "Full stay revenue recognized for reservation " + res.id(),
+                    List.of(
+                            PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, res.totalAmountTry()),
+                            PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry())));
+
+            if (res.channel() == BookingChannel.AGENCY
+                    && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal commission = res.totalAmountTry()
+                        .multiply(res.agencyCommissionRatio())
+                        .setScale(2, RoundingMode.HALF_UP);
+                if (commission.compareTo(BigDecimal.ZERO) > 0) {
+                    ledgerService.postEntry(
+                            tenantId,
+                            "AGENCY_COMMISSION_ACCRUAL",
+                            res.id(),
+                            "Agency commission accrued for reservation " + res.id(),
+                            List.of(
+                                    PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
+                                    PostingLine.credit(LedgerAccountCode.AGENCY_PAYABLE, commission)));
+                }
+            }
+
+            outboxService.enqueueForTenant(
+                    tenantId,
+                    "RESERVATION",
+                    res.id(),
+                    "RESERVATION_PAID_IN_FULL",
+                    Map.of(
+                            "reservationId", res.id().toString(),
+                            "paymentIntentId", intent.id().toString(),
+                            "totalAmountTry", res.totalAmountTry().toPlainString()));
+            return ReservationStatus.PAID_IN_FULL;
+        }
+
+        if (res.status() == ReservationStatus.HOLD) {
             int updated = reservationRepo.updateStatus(
                     tenantId, res.id(), ReservationStatus.HOLD, ReservationStatus.CONFIRMED, now);
             if (updated != 1) {
@@ -371,14 +432,6 @@ public class PaymentService {
                         "RESERVATION_STATE_CHANGED",
                         "Reservation could not transition from HOLD to CONFIRMED.");
             }
-            ledgerService.postEntry(
-                    tenantId,
-                    "DEPOSIT_PAYMENT",
-                    intent.id(),
-                    "Deposit received for reservation " + res.id(),
-                    List.of(
-                            PostingLine.debit(assetAccount, intent.amountTry()),
-                            PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, intent.amountTry())));
             outboxService.enqueueForTenant(
                     tenantId,
                     "RESERVATION",
@@ -391,51 +444,16 @@ public class PaymentService {
             return ReservationStatus.CONFIRMED;
         }
 
-        int updated = reservationRepo.updateStatus(
-                tenantId, res.id(), ReservationStatus.CONFIRMED, ReservationStatus.PAID_IN_FULL, now);
-        if (updated != 1) {
-            throw new ApiException(
-                    HttpStatus.CONFLICT,
-                    "RESERVATION_STATE_CHANGED",
-                    "Reservation could not transition from CONFIRMED to PAID_IN_FULL.");
-        }
-        ledgerService.postEntry(
-                tenantId,
-                "REMAINDER_PAYMENT",
-                intent.id(),
-                "Remainder received & full stay revenue recognized for reservation " + res.id(),
-                List.of(
-                        PostingLine.debit(assetAccount, intent.amountTry()),
-                        PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, res.depositAmountTry()),
-                        PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry())));
-
-        if (res.channel() == BookingChannel.AGENCY
-                && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
-            BigDecimal commission = res.totalAmountTry()
-                    .multiply(res.agencyCommissionRatio())
-                    .setScale(2, RoundingMode.HALF_UP);
-            if (commission.compareTo(BigDecimal.ZERO) > 0) {
-                ledgerService.postEntry(
-                        tenantId,
-                        "AGENCY_COMMISSION_ACCRUAL",
-                        res.id(),
-                        "Agency commission accrued for reservation " + res.id(),
-                        List.of(
-                                PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
-                                PostingLine.credit(LedgerAccountCode.AGENCY_PAYABLE, commission)));
-            }
-        }
-
         outboxService.enqueueForTenant(
                 tenantId,
                 "RESERVATION",
                 res.id(),
-                "RESERVATION_PAID_IN_FULL",
+                "RESERVATION_PAYMENT_RECEIVED",
                 Map.of(
                         "reservationId", res.id().toString(),
                         "paymentIntentId", intent.id().toString(),
-                        "totalAmountTry", res.totalAmountTry().toPlainString()));
-        return ReservationStatus.PAID_IN_FULL;
+                        "amountTry", intent.amountTry().toPlainString()));
+        return ReservationStatus.CONFIRMED;
     }
 
     private PaymentResponse markBankPaymentUnknown(UUID intentId) {

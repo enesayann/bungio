@@ -1,6 +1,7 @@
 package com.villagov.payment;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -104,19 +105,32 @@ public class PaymentIntentRepository {
         return cnt != null && cnt > 0;
     }
 
-    public boolean hasActiveIntentOfKind(UUID reservationId, PaymentKind kind) {
+    public boolean hasInFlightNonRefundPayment(UUID reservationId) {
         Integer cnt = jdbc.sql("""
                 SELECT COUNT(*)
                   FROM payment_intents
                  WHERE reservation_id = :resId
-                   AND kind = :kind
-                   AND status IN ('PENDING', 'UNKNOWN', 'SUCCEEDED')
+                   AND kind <> 'REFUND'
+                   AND status IN ('PENDING', 'UNKNOWN')
                 """)
                 .param("resId", reservationId)
-                .param("kind", kind.name())
                 .query(Integer.class)
                 .single();
         return cnt != null && cnt > 0;
+    }
+
+    public BigDecimal sumSucceededNonRefundPayments(UUID reservationId) {
+        return jdbc.sql("""
+                SELECT COALESCE(SUM(amount_try), 0.00)
+                  FROM payment_intents
+                 WHERE reservation_id = :resId
+                   AND kind <> 'REFUND'
+                   AND status = 'SUCCEEDED'
+                """)
+                .param("resId", reservationId)
+                .query(BigDecimal.class)
+                .single()
+                .setScale(2, RoundingMode.HALF_UP);
     }
 
     @Transactional
@@ -126,7 +140,7 @@ public class PaymentIntentRepository {
                 WITH due AS (
                     SELECT id
                       FROM payment_intents
-                     WHERE kind IN ('DEPOSIT', 'REMAINDER')
+                     WHERE kind <> 'REFUND'
                        AND status = 'PENDING'
                        AND updated_at <= :staleBefore
                        AND (locked_until IS NULL OR locked_until <= :now)

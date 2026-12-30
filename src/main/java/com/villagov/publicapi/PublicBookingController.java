@@ -21,7 +21,6 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -32,7 +31,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -45,10 +43,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/public")
 public class PublicBookingController {
-
-    private static final String POLICY_SUMMARY =
-            "Giris tarihine en az 7 gun kala yapilan iptallerde kapora tam iade edilir; "
-                    + "7 gunden az kalan iptallerde kaporanin %50'si kesilir.";
 
     public record PublicBlockedRange(LocalDate checkIn, LocalDate checkOut) {}
 
@@ -86,7 +80,6 @@ public class PublicBookingController {
             LocalDate checkIn,
             LocalDate checkOut,
             BigDecimal totalAmountTry,
-            BigDecimal depositAmountTry,
             BigDecimal paidAmountTry,
             BigDecimal remainingAmountTry,
             Instant holdExpiresAt,
@@ -101,7 +94,6 @@ public class PublicBookingController {
     private final ReservationService reservationService;
     private final ReservationRepository reservationRepository;
     private final AuthService authService;
-    private final JdbcClient jdbc;
     private final Clock clock;
     private final ZoneId businessZoneId;
     private final long maxAdvanceDays;
@@ -115,7 +107,6 @@ public class PublicBookingController {
             ReservationService reservationService,
             ReservationRepository reservationRepository,
             AuthService authService,
-            JdbcClient jdbc,
             Clock clock,
             ZoneId businessZoneId,
             @Value("${villagov.public-booking.max-advance-days:365}") long maxAdvanceDays,
@@ -129,7 +120,6 @@ public class PublicBookingController {
         this.reservationService = reservationService;
         this.reservationRepository = reservationRepository;
         this.authService = authService;
-        this.jdbc = jdbc;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
         this.maxAdvanceDays = maxAdvanceDays;
@@ -167,7 +157,7 @@ public class PublicBookingController {
                 p.coverImageUrl(),
                 tenant.name(),
                 tenant.whatsappPhone(),
-                POLICY_SUMMARY,
+                formatCancellationPolicy(p.depositRatio()),
                 start,
                 end,
                 blocked,
@@ -205,7 +195,8 @@ public class PublicBookingController {
                 request.checkIn(),
                 request.checkOut(),
                 null,
-                request.notes());
+                request.notes(),
+                null);
         ReservationService.PublicPhoneLimit phoneLimit = new ReservationService.PublicPhoneLimit(
                 last10Digits, maxActiveHoldsPerPropertyPhone, maxActiveHoldsPerTenantPhone);
 
@@ -215,6 +206,26 @@ public class PublicBookingController {
         TenantProfile tenant = authService.getTenantById(pwt.tenantId());
         PublicReservationView view = toPublicView(outcome.body(), pwt.property(), tenant);
         return ResponseEntity.status(outcome.httpStatus()).body(view);
+    }
+
+    @GetMapping("/reservations/{publicToken}")
+    public PublicReservationView getPublicReservation(@PathVariable String publicToken) {
+        ReservationWithTenant rwt = reservationRepository.findByPublicToken(publicToken)
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND,
+                        "RESERVATION_NOT_FOUND",
+                        "Reservation share link not found."));
+        PropertyResponse prop = propertyRepository.findById(rwt.tenantId(), rwt.reservation().propertyId())
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found."));
+        TenantProfile tenant = authService.getTenantById(rwt.tenantId());
+        return toPublicView(rwt.reservation(), prop, tenant);
+    }
+
+    public static String formatCancellationPolicy(BigDecimal ratio) {
+        String percent = ratio.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString();
+        return "Giris tarihine 7 gun ve uzeri kala yapilan iptallerde kesinti uygulanmaz; "
+                + "7 gunden az kalan iptallerde min(ilk odeme, toplam x %" + percent + ") tutarinin %50'si kesilir.";
     }
 
     private static String normalizePhoneLast10(String phone) {
@@ -234,36 +245,8 @@ public class PublicBookingController {
         return digits.substring(digits.length() - 10);
     }
 
-    @GetMapping("/reservations/{publicToken}")
-    public PublicReservationView getPublicReservation(@PathVariable String publicToken) {
-        ReservationWithTenant rwt = reservationRepository.findByPublicToken(publicToken)
-                .orElseThrow(() -> new ApiException(
-                        HttpStatus.NOT_FOUND,
-                        "RESERVATION_NOT_FOUND",
-                        "Reservation share link not found."));
-        PropertyResponse prop = propertyRepository.findById(rwt.tenantId(), rwt.reservation().propertyId())
-                .orElseThrow(() -> new ApiException(
-                        HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found."));
-        TenantProfile tenant = authService.getTenantById(rwt.tenantId());
-        return toPublicView(rwt.reservation(), prop, tenant);
-    }
-
     private PublicReservationView toPublicView(
             ReservationResponse res, PropertyResponse prop, TenantProfile tenant) {
-        BigDecimal paid = jdbc.sql("""
-                SELECT COALESCE(SUM(
-                    CASE WHEN kind = 'REFUND' THEN -amount_try ELSE amount_try END
-                ), 0.00)
-                  FROM payment_intents
-                 WHERE reservation_id = :resId AND status = 'SUCCEEDED'
-                """)
-                .param("resId", res.id())
-                .query(BigDecimal.class)
-                .single()
-                .setScale(2, RoundingMode.HALF_UP);
-
-        BigDecimal remaining = res.totalAmountTry().subtract(paid).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
-
         return new PublicReservationView(
                 res.publicToken(),
                 res.status().name(),
@@ -274,14 +257,13 @@ public class PublicBookingController {
                 res.checkIn(),
                 res.checkOut(),
                 res.totalAmountTry(),
-                res.depositAmountTry(),
-                paid,
-                remaining,
+                res.paidAmountTry(),
+                res.remainingAmountTry(),
                 res.holdExpiresAt(),
                 tenant.name(),
                 tenant.whatsappPhone(),
                 tenant.ibanInfo(),
                 tenant.accountHolder(),
-                POLICY_SUMMARY);
+                formatCancellationPolicy(res.cancelDepositRatio()));
     }
 }

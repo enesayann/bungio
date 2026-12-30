@@ -108,7 +108,7 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
         payHeadersA.set("Idempotency-Key", "ta-pay-" + UUID.randomUUID());
         rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, PaymentMethod.IBAN, null), payHeadersA),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00")), payHeadersA),
                 PaymentResponse.class,
                 resA.id());
 
@@ -150,7 +150,7 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
         crossPay.set("Idempotency-Key", "cross-pay-" + UUID.randomUUID());
         ResponseEntity<String> crossPayResp = rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.REMAINDER, PaymentMethod.CASH, null), crossPay),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.CASH, new BigDecimal("14000.00")), crossPay),
                 String.class,
                 resA.id());
         assertThat(crossPayResp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -187,7 +187,7 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
         payH.set("Idempotency-Key", "own-pay-1-" + UUID.randomUUID());
         rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, PaymentMethod.IBAN, null), payH),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00")), payH),
                 PaymentResponse.class,
                 crossStay.id());
 
@@ -356,7 +356,7 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
         opPay.set("Idempotency-Key", "op-pub-pay-" + UUID.randomUUID());
         rest.postForEntity(
                 "/api/v1/reservations/{id}/payments",
-                new HttpEntity<>(new PayReservationRequest(PaymentKind.DEPOSIT, PaymentMethod.IBAN, null), opPay),
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00")), opPay),
                 PaymentResponse.class,
                 internalResId);
 

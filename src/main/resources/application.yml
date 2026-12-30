@@ -33,7 +33,9 @@ springdoc:
 
 villagov:
   business-timezone: Europe/Istanbul
-  hold-ttl-minutes: 15
+  hold-ttl:
+    operator-minutes: ${VILLAGOV_OPERATOR_HOLD_TTL_MINUTES:180}
+    public-minutes: ${VILLAGOV_PUBLIC_HOLD_TTL_MINUTES:15}
   idempotency-stale-seconds: 60
   idempotency-ttl-hours: 24
   availability-cache-ttl-seconds: 60
