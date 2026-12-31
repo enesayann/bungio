@@ -16,7 +16,7 @@ public final class PaymentDtos {
             PaymentKind kind,
             @NotNull PaymentMethod method,
             @NotNull @DecimalMin("0.01") @Digits(integer = 10, fraction = 2) BigDecimal amountTry,
-            @Size(max = 128) String bankReference) {
+            @Size(max = 64) String bankReference) {
 
         public PayReservationRequest(PaymentMethod method, BigDecimal amountTry) {
             this(PaymentKind.PAYMENT, method, amountTry, null);

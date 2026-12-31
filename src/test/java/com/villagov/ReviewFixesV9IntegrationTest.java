@@ -3,8 +3,10 @@ package com.villagov;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sun.net.httpserver.HttpServer;
+import com.villagov.auth.AuthDtos.AuthResponse;
 import com.villagov.auth.AuthDtos.CreateOrAssignOwnerRequest;
 import com.villagov.auth.AuthDtos.LoginRequest;
+import com.villagov.auth.AuthDtos.RegisterOperatorRequest;
 import com.villagov.block.BlockDtos.BlockResponse;
 import com.villagov.block.BlockDtos.CreateBlockRequest;
 import com.villagov.ical.IcalDtos.CreateIcalFeedRequest;
@@ -97,7 +99,56 @@ class ReviewFixesV9IntegrationTest extends AbstractIntegrationTest {
                 .noneMatch(m -> m.mismatchType() == MismatchType.MISSING_IN_LEDGER
                         && m.bankAmountTry() != null
                         && m.bankAmountTry().compareTo(new BigDecimal("2345.67")) == 0);
-        assertThat(run.matchedCount()).isGreaterThanOrEqualTo(2);
+        assertThat(run.matchedCount()).isGreaterThanOrEqualTo(1);
+        assertThat(run.fallbackMatchedCount()).isGreaterThanOrEqualTo(1);
+        assertThat(run.fallbackMatches())
+                .anyMatch(f -> f.paymentIntentId().equals(p2.paymentIntentId()) && !f.ambiguous());
+    }
+
+    @Test
+    void reconciliation_reportsUnreferencedFallbackMatchesSeparatelyAndFlagsSameAmountAmbiguity() {
+        LocalDate bDate = LocalDate.of(2029, 5, 10);
+        java.time.Instant settledAt = bDate.atTime(15, 0).atZone(ISTANBUL).toInstant();
+        PropertyResponse prop = createProperty("AMB9-" + shortId(), new BigDecimal("5000.00"));
+
+        ReservationResponse rRef = createHold(prop.id(), bDate.plusDays(1), bDate.plusDays(3), new BigDecimal("10000.00"));
+        ReservationResponse rA = createHold(prop.id(), bDate.plusDays(4), bDate.plusDays(6), new BigDecimal("10000.00"));
+        ReservationResponse rB = createHold(prop.id(), bDate.plusDays(7), bDate.plusDays(9), new BigDecimal("10000.00"));
+
+        String refId = "EXACT-" + shortId();
+        PaymentResponse pRef = payManual(rRef.id(), PaymentMethod.IBAN, new BigDecimal("5000.00"), refId);
+        PaymentResponse pA = payManual(rA.id(), PaymentMethod.IBAN, new BigDecimal("3000.00"), null);
+        PaymentResponse pB = payManual(rB.id(), PaymentMethod.IBAN, new BigDecimal("3000.00"), null);
+
+        for (PaymentResponse p : List.of(pRef, pA, pB)) {
+            jdbc.sql("UPDATE payment_intents SET settled_at = :ts WHERE id = :id")
+                    .param("ts", java.sql.Timestamp.from(settledAt))
+                    .param("id", p.paymentIntentId())
+                    .update();
+        }
+
+        RunReconciliationRequest req = new RunReconciliationRequest(
+                bDate,
+                List.of(
+                        new BankStatementItem(refId, new BigDecimal("5000.00"), "CREDIT"),
+                        new BankStatementItem("BANK-UNK-A-" + shortId(), new BigDecimal("3000.00"), "CREDIT"),
+                        new BankStatementItem("BANK-UNK-B-" + shortId(), new BigDecimal("3000.00"), "CREDIT")));
+
+        ReconciliationRunResponse run = rest.postForEntity(
+                "/api/v1/reconciliation/runs", req, ReconciliationRunResponse.class).getBody();
+        assertThat(run).isNotNull();
+        assertThat(run.matchedCount()).isEqualTo(1);
+        assertThat(run.fallbackMatchedCount()).isEqualTo(2);
+        assertThat(run.fallbackMatches()).hasSize(2);
+        assertThat(run.fallbackMatches()).allMatch(f -> f.ambiguous());
+        assertThat(run.mismatchCount()).isZero();
+
+        ReconciliationRunResponse fetched = rest.getForObject(
+                "/api/v1/reconciliation/runs/{runId}", ReconciliationRunResponse.class, run.runId());
+        assertThat(fetched.matchedCount()).isEqualTo(1);
+        assertThat(fetched.fallbackMatchedCount()).isEqualTo(2);
+        assertThat(fetched.fallbackMatches()).hasSize(2);
+        assertThat(fetched.fallbackMatches()).allMatch(f -> f.ambiguous());
     }
 
     @Test
@@ -371,6 +422,205 @@ class ReviewFixesV9IntegrationTest extends AbstractIntegrationTest {
                 .query(BigDecimal.class)
                 .single();
         assertThat(resRevenueNet).isEqualByComparingTo("20000.00");
+    }
+
+    @Test
+    void reschedule_paidInFullAgencyBookingWithHigherTotal_reversesAndReaccruesCommissionOnce() {
+        PropertyResponse prop = createProperty("AGN9-" + shortId(), new BigDecimal("5000.00"));
+        LocalDate start = LocalDate.now(ISTANBUL).plusDays(60);
+
+        HttpHeaders hh = new HttpHeaders();
+        hh.set("Idempotency-Key", "agn9-hold-" + UUID.randomUUID());
+        ReservationResponse hold = rest.postForEntity(
+                "/api/v1/reservations/holds",
+                new HttpEntity<>(new CreateHoldRequest(
+                        prop.id(), "Acente Misafir", "+905551112244", BookingChannel.AGENCY,
+                        start, start.plusDays(2), new BigDecimal("0.10"), null, new BigDecimal("10000.00")), hh),
+                ReservationResponse.class).getBody();
+        assertThat(hold).isNotNull();
+
+        PaymentResponse p1 = payManual(hold.id(), PaymentMethod.IBAN, new BigDecimal("10000.00"), null);
+        assertThat(p1.reservationStatus()).isEqualTo(ReservationStatus.PAID_IN_FULL.name());
+
+        // Extend 2 -> 4 nights (10,000 -> 20,000) -> reopens to CONFIRMED, reverses revenue & agency commission
+        HttpHeaders rschH = new HttpHeaders();
+        rschH.set("Idempotency-Key", "agn9-rsch-" + UUID.randomUUID());
+        ReservationResponse extended = rest.postForEntity(
+                "/api/v1/reservations/{id}/reschedule",
+                new HttpEntity<>(new RescheduleReservationRequest(start, start.plusDays(4), new BigDecimal("20000.00")), rschH),
+                ReservationResponse.class,
+                hold.id()).getBody();
+        assertThat(extended.status()).isEqualTo(ReservationStatus.CONFIRMED);
+
+        // Pay remaining 10,000 -> PAID_IN_FULL again & commission accrued once for 20,000 (2,000.00)
+        PaymentResponse p2 = payManual(hold.id(), PaymentMethod.CASH, new BigDecimal("10000.00"), null);
+        assertThat(p2.reservationStatus()).isEqualTo(ReservationStatus.PAID_IN_FULL.name());
+
+        TrialBalanceResponse tb = rest.getForObject("/api/v1/ledger/trial-balance", TrialBalanceResponse.class);
+        assertThat(tb.balanced()).isTrue();
+
+        BigDecimal revNet = netForReservation(hold.id(), "BOOKING_REVENUE", false);
+        BigDecimal commNet = netForReservation(hold.id(), "AGENCY_COMMISSION", true);
+        BigDecimal payableNet = netForReservation(hold.id(), "AGENCY_PAYABLE", false);
+        assertThat(revNet).isEqualByComparingTo("20000.00");
+        assertThat(commNet).isEqualByComparingTo("2000.00");
+        assertThat(payableNet).isEqualByComparingTo("2000.00");
+    }
+
+    @Test
+    void bankReference_enforcesPerTenantUniquenessWithClearErrorAllowsOtherTenantsAndValidates64CharLimit() {
+        PropertyResponse prop = createProperty("REF9-" + shortId(), new BigDecimal("5000.00"));
+        LocalDate base = LocalDate.now(ISTANBUL).plusDays(75);
+        ReservationResponse r1 = createHold(prop.id(), base, base.plusDays(2), new BigDecimal("10000.00"));
+        ReservationResponse r2 = createHold(prop.id(), base.plusDays(3), base.plusDays(5), new BigDecimal("10000.00"));
+        ReservationResponse r3 = createHold(prop.id(), base.plusDays(6), base.plusDays(8), new BigDecimal("10000.00"));
+
+        String sharedRef = "DEKONT-" + shortId();
+        payManual(r1.id(), PaymentMethod.IBAN, new BigDecimal("1000.00"), sharedRef);
+
+        // (a) Same tenant reusing the same bankReference -> 409 DUPLICATE_BANK_REFERENCE (not PAYMENT_IN_FLIGHT)
+        HttpHeaders dupH = new HttpHeaders();
+        dupH.set("Idempotency-Key", "ref9-dup-" + UUID.randomUUID());
+        ResponseEntity<String> dupResp = rest.postForEntity(
+                "/api/v1/reservations/{id}/payments",
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("1000.00"), sharedRef), dupH),
+                String.class,
+                r2.id());
+        assertThat(dupResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(dupResp.getBody()).contains("DUPLICATE_BANK_REFERENCE");
+
+        // (b) Different tenant using the EXACT same bankReference -> 200 OK
+        String t2Email = "tenant2-" + shortId().toLowerCase() + "@test.local";
+        HttpHeaders anon = new HttpHeaders();
+        anon.set("X-Test-Anonymous", "true");
+        ResponseEntity<AuthResponse> regResp = rest.postForEntity(
+                "/api/v1/auth/register",
+                new HttpEntity<>(new RegisterOperatorRequest(
+                        "T2 Villa " + shortId(), "Op Two", t2Email, "SecurePass123!",
+                        "+905559990001", "TR200006200000000099998888", "Op Two"), anon),
+                AuthResponse.class);
+        assertThat(regResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        HttpHeaders t2Headers = new HttpHeaders();
+        t2Headers.setBearerAuth(regResp.getBody().accessToken());
+        t2Headers.set("X-Test-Anonymous", "true");
+
+        PropertyResponse t2Prop = rest.postForEntity(
+                "/api/v1/properties",
+                new HttpEntity<>(new CreatePropertyRequest(
+                        "T2P-" + shortId(), "T2 Villa", "Sapanca", 4, new BigDecimal("5000.00"), new BigDecimal("0.30")), t2Headers),
+                PropertyResponse.class).getBody();
+        HttpHeaders t2HoldH = new HttpHeaders();
+        t2HoldH.setBearerAuth(regResp.getBody().accessToken());
+        t2HoldH.set("X-Test-Anonymous", "true");
+        t2HoldH.set("Idempotency-Key", "t2-hold-" + UUID.randomUUID());
+        ReservationResponse t2Hold = rest.postForEntity(
+                "/api/v1/reservations/holds",
+                new HttpEntity<>(new CreateHoldRequest(
+                        t2Prop.id(), "T2 Guest", "+905559990002", BookingChannel.WHATSAPP,
+                        base, base.plusDays(2), null, null, new BigDecimal("10000.00")), t2HoldH),
+                ReservationResponse.class).getBody();
+        HttpHeaders t2PayH = new HttpHeaders();
+        t2PayH.setBearerAuth(regResp.getBody().accessToken());
+        t2PayH.set("X-Test-Anonymous", "true");
+        t2PayH.set("Idempotency-Key", "t2-pay-" + UUID.randomUUID());
+        ResponseEntity<PaymentResponse> t2Pay = rest.postForEntity(
+                "/api/v1/reservations/{id}/payments",
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("1000.00"), sharedRef), t2PayH),
+                PaymentResponse.class,
+                t2Hold.id());
+        assertThat(t2Pay.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(t2Pay.getBody().providerTxId()).isEqualTo(sharedRef);
+
+        // (c) 65-character bankReference -> 422 VALIDATION_ERROR (not 500 DATABASE_ERROR)
+        HttpHeaders longH = new HttpHeaders();
+        longH.set("Idempotency-Key", "ref9-long-" + UUID.randomUUID());
+        ResponseEntity<String> longResp = rest.postForEntity(
+                "/api/v1/reservations/{id}/payments",
+                new HttpEntity<>(new PayReservationRequest(
+                        PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("1000.00"), "R".repeat(65)), longH),
+                String.class,
+                r3.id());
+        assertThat(longResp.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(longResp.getBody()).contains("VALIDATION_ERROR");
+    }
+
+    @Test
+    void icalSync_ignoresOwnExportedVillagovLocalUidsWithoutConflictOrOutboxSpam() throws Exception {
+        PropertyResponse prop = createProperty("ECHO-" + shortId(), new BigDecimal("6000.00"));
+        LocalDate start = LocalDate.now(ISTANBUL).plusDays(90);
+        createHold(prop.id(), start, start.plusDays(3), null);
+
+        // Export our own public .ics feed
+        HttpHeaders anon = new HttpHeaders();
+        anon.set("X-Test-Anonymous", "true");
+        String exportedIcs = rest.exchange(
+                "/api/v1/public/properties/{token}/calendar.ics",
+                HttpMethod.GET,
+                new HttpEntity<>(null, anon),
+                String.class,
+                prop.icalToken()).getBody();
+        assertThat(exportedIcs).contains("@villagov.local");
+
+        // Serve that exact exported .ics back as an external feed (echo loop)
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/echo.ics", exchange -> {
+            byte[] bytes = exportedIcs.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/calendar");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/echo.ics";
+            IcalFeedResponse feed = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds",
+                    new CreateIcalFeedRequest("EchoFeed", url),
+                    IcalFeedResponse.class,
+                    prop.id()).getBody();
+
+            IcalSyncResultResponse synced = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds/{fid}/sync",
+                    null,
+                    IcalSyncResultResponse.class,
+                    prop.id(),
+                    feed.id()).getBody();
+            assertThat(synced.importedCount()).isZero();
+            assertThat(synced.skippedConflicts()).isZero();
+            assertThat(synced.feed().skippedConflicts()).isZero();
+
+            Integer outboxCount = jdbc.sql("""
+                    SELECT COUNT(*) FROM outbox_events
+                     WHERE tenant_id = :tid
+                       AND aggregate_id = :pid
+                       AND event_type = 'ICAL_SYNC_CONFLICT_DETECTED'
+                    """)
+                    .param("tid", DEFAULT_TEST_TENANT_ID)
+                    .param("pid", prop.id())
+                    .query(Integer.class)
+                    .single();
+            assertThat(outboxCount).isZero();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private BigDecimal netForReservation(UUID reservationId, String accountCode, boolean debitMinusCredit) {
+        String expr = debitMinusCredit ? "l.debit_try - l.credit_try" : "l.credit_try - l.debit_try";
+        return jdbc.sql("""
+                SELECT COALESCE(SUM(%s), 0.00)
+                  FROM ledger_entries e
+                  JOIN ledger_lines l ON l.entry_id = e.id
+                  JOIN ledger_accounts a ON a.id = l.account_id
+                 WHERE e.tenant_id = :tid
+                   AND e.reservation_id = :resId
+                   AND a.code = :code
+                """.formatted(expr))
+                .param("tid", DEFAULT_TEST_TENANT_ID)
+                .param("resId", reservationId)
+                .param("code", accountCode)
+                .query(BigDecimal.class)
+                .single();
     }
 
     private PropertyResponse createProperty(String code, BigDecimal rate) {

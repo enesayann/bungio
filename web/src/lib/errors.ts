@@ -12,6 +12,7 @@ const ERROR_MAP: Record<string, string> = {
   INVALID_DATE_RANGE: "Geçerli bir tarih aralığı seçin (en fazla 62 gün).",
   HOLD_EXPIRED: "Bu ön rezervasyonun süresi dolmuş.",
   PAYMENT_IN_FLIGHT: "Sonuçlanmamış bir ödeme kaydı var; işlem tamamlanmadan değişiklik yapılamaz.",
+  DUPLICATE_BANK_REFERENCE: "Bu banka / dekont referansı daha önce başka bir ödemede kullanılmış.",
   PAYMENT_EXCEEDS_REMAINING: "Girilen tutar kalan bakiyeden büyük olamaz.",
   PAYMENT_DECLINED: "Ödeme banka tarafından reddedildi.",
   ALREADY_PAID_IN_FULL: "Bu rezervasyonun ödemesi zaten tamamlanmış.",

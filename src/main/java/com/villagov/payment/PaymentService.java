@@ -179,6 +179,13 @@ public class PaymentService {
                 idempotencyService.release(SCOPE_PAY, idempotencyKey);
             }
             if ("23505".equals(GlobalExceptionHandler.extractSqlState(ex))) {
+                String constraint = GlobalExceptionHandler.extractConstraintName(ex);
+                if (constraint != null && constraint.contains("provider_tx")) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "DUPLICATE_BANK_REFERENCE",
+                            "A payment with this bank reference already exists for this tenant.");
+                }
                 throw new ApiException(
                         HttpStatus.CONFLICT,
                         "PAYMENT_IN_FLIGHT",

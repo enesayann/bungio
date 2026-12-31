@@ -87,4 +87,31 @@ public class GlobalExceptionHandler {
         }
         return null;
     }
+
+    public static String extractConstraintName(Throwable ex) {
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof java.sql.SQLException sqlEx) {
+                try {
+                    java.lang.reflect.Method getSem = sqlEx.getClass().getMethod("getServerErrorMessage");
+                    Object sem = getSem.invoke(sqlEx);
+                    if (sem != null) {
+                        java.lang.reflect.Method getConstraint = sem.getClass().getMethod("getConstraint");
+                        Object constraint = getConstraint.invoke(sem);
+                        if (constraint instanceof String name && !name.isBlank()) {
+                            return name;
+                        }
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                    // Non-PostgreSQL SQLException; fall back to message text below
+                }
+                String msg = sqlEx.getMessage();
+                if (msg != null && !msg.isBlank()) {
+                    return msg;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return null;
+    }
 }

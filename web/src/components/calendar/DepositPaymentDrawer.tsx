@@ -957,7 +957,7 @@ export function DepositPaymentDrawer({
                   <Input
                     id="dp-bank-ref"
                     type="text"
-                    maxLength={128}
+                    maxLength={64}
                     value={bankRef}
                     onChange={(e) => setBankRef(e.target.value)}
                     placeholder="Örn: EFT-20261231-01"

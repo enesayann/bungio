@@ -277,6 +277,10 @@ public class IcalSyncService {
             int imported = 0;
             int skipped = 0;
             for (ParsedEvent ev : parsed) {
+                // Skip events originally exported by Villagov to avoid echo conflicts on re-import
+                if (ev.uid() != null && ev.uid().toLowerCase(Locale.ROOT).endsWith("@villagov.local")) {
+                    continue;
+                }
                 if (!ev.endDate().isAfter(today)) {
                     continue;
                 }
