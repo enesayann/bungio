@@ -618,6 +618,7 @@ export function DepositPaymentDrawer({
                     type="button"
                     onClick={() => {
                       setReschedPendingFrom(null);
+                      setReschedQuote(null);
                       setSecPanel(secPanel === "reschedule" ? "none" : "reschedule");
                     }}
                     className="min-h-[34px] px-2.5 rounded-lg border border-[#D6D3D1] bg-white hover:bg-[#F5F5F4] text-xs font-bold text-[#1C1917] inline-flex items-center gap-1 shrink-0 cursor-pointer"

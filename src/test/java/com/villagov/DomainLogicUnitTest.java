@@ -3,6 +3,8 @@ package com.villagov;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.villagov.block.BlockRepository.DateRange;
+import com.villagov.ical.IcalSyncService;
 import com.villagov.ledger.LedgerAccountCode;
 import com.villagov.ledger.LedgerDtos.PostingLine;
 import com.villagov.ledger.LedgerService;
@@ -14,6 +16,7 @@ import com.villagov.payment.MockBankGateway.GatewayOutcome;
 import com.villagov.payment.MockBankMode;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -62,5 +65,21 @@ class DomainLogicUnitTest {
                         PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, new BigDecimal("99.00")))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unbalanced");
+    }
+
+    @Test
+    void icalSync_clampsFarFutureEndDateToTwoYearsAndSplitsCleanly() {
+        LocalDate today = LocalDate.of(2026, 12, 31);
+        LocalDate maxEnd = today.plusYears(2);
+        LocalDate clamped = IcalSyncService.clampImportEnd(LocalDate.of(9999, 12, 31), maxEnd);
+        assertThat(clamped).isEqualTo(maxEnd);
+
+        List<DateRange> free = IcalSyncService.subtractOccupiedRanges(
+                today,
+                clamped,
+                List.of(new DateRange(today.plusDays(10), today.plusDays(12))));
+        assertThat(free).containsExactly(
+                new DateRange(today, today.plusDays(10)),
+                new DateRange(today.plusDays(12), maxEnd));
     }
 }

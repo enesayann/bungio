@@ -293,6 +293,7 @@ public class IcalSyncService {
             List<DateRange> occupiedRanges = new ArrayList<>(reservationRanges);
             occupiedRanges.addAll(blockRepository.findBlockRanges(tenantId, propertyId, today));
 
+            LocalDate maxImportDate = today.plusYears(2);
             int imported = 0;
             int skipped = 0;
             List<String> conflictKeys = new ArrayList<>();
@@ -305,20 +306,21 @@ public class IcalSyncService {
                     continue;
                 }
                 LocalDate effectiveStart = ev.startDate().isBefore(today) ? today : ev.startDate();
-                if (!ev.endDate().isAfter(effectiveStart)) {
+                LocalDate effectiveEnd = clampImportEnd(ev.endDate(), maxImportDate);
+                if (!effectiveEnd.isAfter(effectiveStart)) {
                     continue;
                 }
 
                 // Count conflicts strictly against active Villagov reservations (not feed-vs-feed blocks)
                 boolean overlapsReservation = reservationRanges.stream()
-                        .anyMatch(r -> r.overlaps(effectiveStart, ev.endDate()));
+                        .anyMatch(r -> r.overlaps(effectiveStart, effectiveEnd));
                 if (overlapsReservation) {
                     skipped++;
-                    conflictKeys.add(effectiveStart + ".." + ev.endDate());
+                    conflictKeys.add(effectiveStart + ".." + effectiveEnd);
                 }
 
                 // Subtract occupied ranges so non-overlapping nights of a partially overlapping event still get blocked
-                List<DateRange> freeSegments = subtractOccupiedRanges(effectiveStart, ev.endDate(), occupiedRanges);
+                List<DateRange> freeSegments = subtractOccupiedRanges(effectiveStart, effectiveEnd, occupiedRanges);
                 for (DateRange seg : freeSegments) {
                     try {
                         String reason = feed.name() + ": " + ev.summary();
@@ -482,7 +484,11 @@ public class IcalSyncService {
                         HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found: " + propertyId));
     }
 
-    private static List<DateRange> subtractOccupiedRanges(
+    public static LocalDate clampImportEnd(LocalDate endDate, LocalDate maxImportDate) {
+        return endDate.isAfter(maxImportDate) ? maxImportDate : endDate;
+    }
+
+    public static List<DateRange> subtractOccupiedRanges(
             LocalDate start, LocalDate end, List<DateRange> occupied) {
         List<DateRange> result = new ArrayList<>();
         LocalDate segStart = null;
