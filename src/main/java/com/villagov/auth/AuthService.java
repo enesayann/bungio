@@ -126,15 +126,26 @@ public class AuthService {
             user = findUserByEmail(normalizeEmail(identifier))
                     .orElseThrow(() -> new ApiException(
                             HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password."));
+            if (!user.active() || !passwordEncoder.matches(req.password(), user.passwordHash())) {
+                throw new ApiException(
+                        HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password.");
+            }
         } else {
-            user = findOperatorByPhone(identifier)
-                    .orElseThrow(() -> new ApiException(
-                            HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password."));
-        }
-
-        if (!user.active() || !passwordEncoder.matches(req.password(), user.passwordHash())) {
-            throw new ApiException(
-                    HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password.");
+            List<UserRow> candidates = findOperatorsByPhone(identifier);
+            List<UserRow> matched = candidates.stream()
+                    .filter(u -> u.active() && passwordEncoder.matches(req.password(), u.passwordHash()))
+                    .toList();
+            if (matched.isEmpty()) {
+                throw new ApiException(
+                        HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password.");
+            }
+            if (matched.size() > 1) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "AMBIGUOUS_PHONE_LOGIN",
+                        "Multiple operator accounts share this phone number; please sign in with your email address.");
+            }
+            user = matched.get(0);
         }
 
         AuthPrincipal principal = new AuthPrincipal(
@@ -368,27 +379,24 @@ public class AuthService {
                 .optional();
     }
 
-    private java.util.Optional<UserRow> findOperatorByPhone(String rawPhone) {
+    private List<UserRow> findOperatorsByPhone(String rawPhone) {
         String digits = rawPhone.replaceAll("[^0-9]", "");
         if (digits.length() < 10) {
-            return java.util.Optional.empty();
+            return List.of();
         }
         String last10 = digits.substring(digits.length() - 10);
-        List<UserRow> matches = jdbc.sql("""
+        return jdbc.sql("""
                 SELECT u.id, u.tenant_id, u.email, u.password_hash, u.full_name, u.role, u.active, u.token_version
                   FROM users u
                   JOIN tenants t ON t.id = u.tenant_id
                  WHERE u.role = 'OPERATOR'
                    AND u.active = TRUE
                    AND RIGHT(REGEXP_REPLACE(COALESCE(t.whatsapp_phone, ''), '[^0-9]', '', 'g'), 10) = :last10
+                 LIMIT 20
                 """)
                 .param("last10", last10)
                 .query(this::mapUser)
                 .list();
-        if (matches.size() != 1) {
-            return java.util.Optional.empty();
-        }
-        return java.util.Optional.of(matches.get(0));
     }
 
     private java.util.Optional<UserRow> findUserById(UUID id) {

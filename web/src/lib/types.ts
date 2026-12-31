@@ -84,6 +84,19 @@ export interface PaymentIntentSummary {
   failureReason: string | null;
 }
 
+export interface PaymentResponse {
+  paymentIntentId: string;
+  reservationId: string;
+  kind: "PAYMENT" | "DEPOSIT" | "REMAINDER" | "REFUND";
+  method: PaymentMethod;
+  amountTry: number;
+  providerTxId: string | null;
+  status: PaymentStatus;
+  reservationStatus: ReservationStatus;
+  settledAt: string | null;
+  message: string;
+}
+
 export interface ReservationDetail {
   reservation: Reservation;
   payments: PaymentIntentSummary[];

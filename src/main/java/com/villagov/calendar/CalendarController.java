@@ -58,9 +58,14 @@ public class CalendarController {
         if (businessId != null) {
             businessService.requireBelongsToTenant(tenantId, businessId);
         }
-        List<PropertyResponse> properties = propertyService.list(true, businessId);
         List<ReservationResponse> reservations =
                 reservationRepository.findActiveOverlappingForCalendar(tenantId, from, to, businessId);
+        java.util.Set<UUID> reservedPropertyIds = reservations.stream()
+                .map(ReservationResponse::propertyId)
+                .collect(java.util.stream.Collectors.toSet());
+        List<PropertyResponse> properties = propertyService.list(false, businessId).stream()
+                .filter(p -> p.active() || reservedPropertyIds.contains(p.id()))
+                .toList();
         return new CalendarResponse(from, to, businessId, properties, reservations);
     }
 }

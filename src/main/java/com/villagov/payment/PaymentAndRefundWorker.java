@@ -70,7 +70,7 @@ public class PaymentAndRefundWorker {
         }
         pollStalePendingPayments(50, stalePendingSeconds);
         pollUnknownIntents(50);
-        processPendingRefunds(50, MockBankMode.SUCCESS);
+        processPendingRefunds(50, MockBankMode.SUCCESS, 60);
     }
 
     public int pollStalePendingPayments(int limit, long staleSeconds) {
@@ -142,8 +142,14 @@ public class PaymentAndRefundWorker {
     }
 
     public int processPendingRefunds(int limit, MockBankMode mode) {
+        return processPendingRefunds(limit, mode, 0);
+    }
+
+    public int processPendingRefunds(int limit, MockBankMode mode, long failedRetryDelaySeconds) {
         Instant now = clock.instant();
-        List<PaymentIntentRow> refunds = intentRepo.claimPendingRefunds(now, now.plusSeconds(leaseSeconds), limit);
+        Instant retryBefore = now.minusSeconds(Math.max(0, failedRetryDelaySeconds));
+        List<PaymentIntentRow> refunds =
+                intentRepo.claimRetryableRefunds(retryBefore, now, now.plusSeconds(leaseSeconds), limit);
         int processed = 0;
         for (PaymentIntentRow refund : refunds) {
             GatewayOutcome outcome = mockBankGateway.refund(refund.providerTxId(), refund.amountTry(), mode);
@@ -151,14 +157,14 @@ public class PaymentAndRefundWorker {
                 case SUCCEEDED -> txTemplate.executeWithoutResult(s -> finalizeRefundSuccess(refund.id()));
                 case TIMEOUT -> txTemplate.executeWithoutResult(s -> intentRepo.transitionStatus(
                         refund.id(),
-                        PaymentStatus.PENDING,
+                        refund.status(),
                         PaymentStatus.UNKNOWN,
                         null,
                         "Refund gateway timeout; polling",
                         clock.instant()));
                 case DECLINED -> txTemplate.executeWithoutResult(s -> intentRepo.transitionStatus(
                         refund.id(),
-                        PaymentStatus.PENDING,
+                        refund.status(),
                         PaymentStatus.FAILED,
                         null,
                         "Refund declined by mock bank",

@@ -15,6 +15,7 @@ import {
   getNextWeekend,
   getUpcomingWeekend,
   todayIstanbul,
+  weekdayIndex,
   ymdToDate,
 } from "@/lib/dates";
 import { formatTry } from "@/lib/format";
@@ -25,7 +26,7 @@ interface VacancyFinderDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   businessId?: string;
-  onSelectForHold: (option: AvailablePropertyOption, checkIn: string, checkOut: string, minGuests: number) => void;
+  onSelectForHold: (option: AvailablePropertyOption, checkIn: string, checkOut: string) => void;
 }
 
 const GUEST_CHIPS = [
@@ -42,6 +43,7 @@ export function VacancyFinderDrawer({
   onSelectForHold,
 }: VacancyFinderDrawerProps) {
   const today = todayIstanbul();
+  const isSaturday = weekdayIndex(today) === 6;
   const thisWeekend = getUpcomingWeekend(today);
   const nextWeekend = getNextWeekend(today);
   const tomorrow = { checkIn: addDays(today, 1), checkOut: addDays(today, 2) };
@@ -49,16 +51,21 @@ export function VacancyFinderDrawer({
   const [preset, setPreset] = useState<"this" | "next" | "tomorrow" | "custom">("this");
   const [checkIn, setCheckIn] = useState(thisWeekend.checkIn);
   const [checkOut, setCheckOut] = useState(thisWeekend.checkOut);
+  const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   const [minGuests, setMinGuests] = useState(0);
 
   const [data, setData] = useState<AvailablePropertiesResponse | null>(null);
+  const [fetchedKey, setFetchedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const activeKey = `${businessId ?? ""}|${checkIn}|${checkOut}`;
 
   useEffect(() => {
     if (!open || checkOut <= checkIn) return;
     let active = true;
+    const reqKey = `${businessId ?? ""}|${checkIn}|${checkOut}`;
     const qs = new URLSearchParams({ checkIn, checkOut });
     if (businessId) qs.set("businessId", businessId);
 
@@ -66,10 +73,14 @@ export function VacancyFinderDrawer({
       .then((res) => {
         if (!active) return;
         setData(res);
+        setFetchedKey(reqKey);
         setError(null);
       })
       .catch((err) => {
         if (!active) return;
+        // Clear stale results on error so wrong availability/prices are never shown
+        setData(null);
+        setFetchedKey(reqKey);
         setError(err instanceof ApiClientError ? err.message : "Boş villalar yüklenemedi.");
       })
       .finally(() => {
@@ -81,29 +92,41 @@ export function VacancyFinderDrawer({
     };
   }, [businessId, checkIn, checkOut, open]);
 
+  const isStale = loading || fetchedKey !== activeKey;
   const nights = Math.max(1, diffDays(checkIn, checkOut));
-  const rawOptions = data?.properties ?? [];
+  const rawOptions = isStale || error || pendingFrom ? [] : data?.properties ?? [];
   const filtered = rawOptions.filter((p) => (minGuests > 0 ? p.maxGuests >= minGuests : true));
 
   function applyPreset(next: "this" | "next" | "tomorrow") {
     setPreset(next);
+    setPendingFrom(null);
     setShowPicker(false);
     const range = next === "this" ? thisWeekend : next === "next" ? nextWeekend : tomorrow;
     setCheckIn(range.checkIn);
     setCheckOut(range.checkOut);
+    setData(null);
+    setError(null);
     setLoading(true);
   }
 
-  function handleRangeSelect(range: DateRange | undefined) {
-    if (!range?.from) return;
-    const nextIn = dateToYmd(range.from);
+  function handleRangeSelect(_range: DateRange | undefined, selectedDay: Date) {
+    const clicked = dateToYmd(selectedDay);
     setPreset("custom");
-    setCheckIn(nextIn);
-    if (range.to && range.to > range.from) {
-      setCheckOut(dateToYmd(range.to));
+    if (!pendingFrom) {
+      // First click starts a brand new range instead of extending the previous one
+      setPendingFrom(clicked);
+      return;
+    }
+    if (clicked > pendingFrom) {
+      setCheckIn(pendingFrom);
+      setCheckOut(clicked);
+      setPendingFrom(null);
+      setData(null);
+      setError(null);
       setLoading(true);
+      setShowPicker(false);
     } else {
-      setCheckOut(addDays(nextIn, 1));
+      setPendingFrom(clicked);
     }
   }
 
@@ -138,7 +161,11 @@ export function VacancyFinderDrawer({
       open={open}
       onOpenChange={onOpenChange}
       title="Boş Yer Bul"
-      subtitle={`${formatTrRange(checkIn, checkOut)} · ${nights} gece`}
+      subtitle={
+        pendingFrom
+          ? `Giriş: ${pendingFrom} · Çıkış tarihini seçin`
+          : `${formatTrRange(checkIn, checkOut)} · ${nights} gece`
+      }
       footer={footer}
     >
       <div className="space-y-4">
@@ -154,7 +181,7 @@ export function VacancyFinderDrawer({
                   : "bg-white border-[#D6D3D1] text-[#1C1917] hover:bg-[#F5F5F4]"
               }`}
             >
-              Bu Hafta Sonu
+              {isSaturday ? "Bu Gece (Cmt–Paz)" : "Bu Hafta Sonu"}
             </button>
             <button
               type="button"
@@ -182,6 +209,7 @@ export function VacancyFinderDrawer({
               type="button"
               onClick={() => {
                 setPreset("custom");
+                setPendingFrom(null);
                 setShowPicker((prev) => !prev);
               }}
               className={`min-h-[42px] px-2.5 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
@@ -196,14 +224,26 @@ export function VacancyFinderDrawer({
           </div>
 
           {showPicker && (
-            <div className="rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] p-2 flex justify-center overflow-x-auto">
-              <DayPicker
-                mode="range"
-                locale={tr}
-                weekStartsOn={1}
-                selected={{ from: ymdToDate(checkIn), to: ymdToDate(checkOut) }}
-                onSelect={handleRangeSelect}
-              />
+            <div className="rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] p-2 space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#57534E] text-center">
+                {pendingFrom
+                  ? "Şimdi çıkış tarihini seçin"
+                  : "Yeni aralık için giriş tarihine dokunun"}
+              </div>
+              <div className="flex justify-center overflow-x-auto">
+                <DayPicker
+                  mode="range"
+                  locale={tr}
+                  weekStartsOn={1}
+                  disabled={{ before: ymdToDate(today) }}
+                  selected={
+                    pendingFrom
+                      ? { from: ymdToDate(pendingFrom), to: undefined }
+                      : { from: ymdToDate(checkIn), to: ymdToDate(checkOut) }
+                  }
+                  onSelect={handleRangeSelect}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -239,9 +279,13 @@ export function VacancyFinderDrawer({
         )}
 
         {/* Results */}
-        {loading && !data ? (
+        {pendingFrom ? (
+          <div className="py-8 text-center text-xs font-medium text-[#57534E]">
+            Sonuçları görmek için çıkış tarihini seçin.
+          </div>
+        ) : isStale ? (
           <div className="py-10 text-center text-sm text-[#57534E]">Boş yerler aranıyor...</div>
-        ) : filtered.length === 0 ? (
+        ) : error ? null : filtered.length === 0 ? (
           <div className="rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] px-4 py-8 text-center space-y-3">
             <Search size={22} className="mx-auto text-[#A8A29E]" />
             <div className="text-sm font-bold text-[#1C1917]">Bu tarihlerde boş yer yok.</div>
@@ -254,6 +298,7 @@ export function VacancyFinderDrawer({
               onClick={() => {
                 setMinGuests(0);
                 setPreset("custom");
+                setPendingFrom(null);
                 setShowPicker(true);
               }}
             >
@@ -313,7 +358,7 @@ export function VacancyFinderDrawer({
                       <Button
                         size="sm"
                         className="min-h-[42px] text-xs font-bold"
-                        onClick={() => onSelectForHold(opt, checkIn, checkOut, minGuests)}
+                        onClick={() => onSelectForHold(opt, checkIn, checkOut)}
                       >
                         Yer Ayır
                       </Button>

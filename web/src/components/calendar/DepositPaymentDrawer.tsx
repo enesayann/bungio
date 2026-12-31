@@ -37,6 +37,7 @@ import type {
   MoveOptionsResponse,
   MoveTargetOption,
   PaymentMethod,
+  PaymentResponse,
   Property,
   Reservation,
   ReservationDetail,
@@ -216,14 +217,18 @@ export function DepositPaymentDrawer({
     };
     setBusy(true);
     try {
-      await apiRequest(`/api/proxy/reservations/${current.id}/payments`, {
+      const resp = await apiRequest<PaymentResponse>(`/api/proxy/reservations/${current.id}/payments`, {
         method: "POST",
         body: payload,
         idempotencyKey: payIdem.getKey({ resId: current.id, ...payload }),
       });
       payIdem.reset();
-      clearExpectedDeposit(current.id);
-      setLastPaidAmount(payload.amountTry);
+      if (resp.status === "SUCCEEDED") {
+        clearExpectedDeposit(current.id);
+        setLastPaidAmount(payload.amountTry);
+      } else {
+        setLastPaidAmount(null);
+      }
       await refreshDetail(current.id);
       await onChanged();
     } catch (err) {

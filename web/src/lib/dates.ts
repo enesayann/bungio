@@ -197,17 +197,27 @@ export function formatMonthShortYearTr(ymd: string): string {
 }
 
 /**
- * Returns upcoming Friday -> Sunday range relative to todayYmd (Europe/Istanbul).
- * If today is Friday, returns today -> today+2.
+ * Returns upcoming weekend range relative to todayYmd (Europe/Istanbul).
+ * - Mon–Fri: upcoming Fri -> Sun (2 nights)
+ * - Saturday: Sat -> Sun (1 night, tonight)
+ * - Sunday: next Fri -> Sun (2 nights)
  */
 export function getUpcomingWeekend(todayYmd: string): { checkIn: string; checkOut: string } {
   const wd = weekdayIndex(todayYmd); // 0=Sun .. 5=Fri, 6=Sat
-  const daysToFriday = wd === 6 ? 6 : (5 - wd + 7) % 7;
+  if (wd === 6) {
+    return { checkIn: todayYmd, checkOut: addDays(todayYmd, 1) };
+  }
+  const daysToFriday = (5 - wd + 7) % 7;
   const checkIn = addDays(todayYmd, daysToFriday);
   return { checkIn, checkOut: addDays(checkIn, 2) };
 }
 
 export function getNextWeekend(todayYmd: string): { checkIn: string; checkOut: string } {
+  const wd = weekdayIndex(todayYmd);
+  if (wd === 6) {
+    const nextFri = addDays(todayYmd, 6);
+    return { checkIn: nextFri, checkOut: addDays(nextFri, 2) };
+  }
   const first = getUpcomingWeekend(todayYmd);
   const checkIn = addDays(first.checkIn, 7);
   return { checkIn, checkOut: addDays(checkIn, 2) };

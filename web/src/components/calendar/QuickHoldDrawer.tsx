@@ -80,6 +80,7 @@ export function QuickHoldDrawer({
   const [propertyId, setPropertyId] = useState(defaultProp?.id ?? "");
   const [checkIn, setCheckIn] = useState(initialCheckIn);
   const [checkOut, setCheckOut] = useState(defaultCheckOut);
+  const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
 
   const [guestName, setGuestName] = useState("");
@@ -122,6 +123,7 @@ export function QuickHoldDrawer({
   function handleSelectNights(n: number) {
     const nextOut = addDays(checkIn, n);
     setCheckOut(nextOut);
+    setPendingFrom(null);
     setShowDatePicker(false);
     setConflictAlternatives(null);
     if (selectedProperty) {
@@ -129,20 +131,25 @@ export function QuickHoldDrawer({
     }
   }
 
-  function handleRangeSelect(range: DateRange | undefined) {
-    if (!range?.from) return;
-    const nextIn = dateToYmd(range.from);
-    setCheckIn(nextIn);
-    if (range.to && range.to > range.from) {
-      const nextOut = dateToYmd(range.to);
-      setCheckOut(nextOut);
-      const n = Math.max(1, diffDays(nextIn, nextOut));
+  function handleRangeSelect(_range: DateRange | undefined, selectedDay: Date) {
+    const clicked = dateToYmd(selectedDay);
+    if (!pendingFrom) {
+      // First click starts a brand new range instead of extending the previous one
+      setPendingFrom(clicked);
+      return;
+    }
+    if (clicked > pendingFrom) {
+      setCheckIn(pendingFrom);
+      setCheckOut(clicked);
+      const n = Math.max(1, diffDays(pendingFrom, clicked));
       if (selectedProperty) {
         setTotalAmount(String(Math.round(selectedProperty.nightlyRateTry * n)));
       }
+      setPendingFrom(null);
       setConflictAlternatives(null);
+      setShowDatePicker(false);
     } else {
-      setCheckOut(addDays(nextIn, 1));
+      setPendingFrom(clicked);
     }
   }
 
@@ -498,7 +505,10 @@ export function QuickHoldDrawer({
               ))}
               <button
                 type="button"
-                onClick={() => setShowDatePicker((prev) => !prev)}
+                onClick={() => {
+                  setPendingFrom(null);
+                  setShowDatePicker((prev) => !prev);
+                }}
                 className={`min-h-[44px] rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                   showDatePicker || nights > 3
                     ? "bg-[#DCFCE7] border-[#14532D] text-[#14532D]"
@@ -511,14 +521,25 @@ export function QuickHoldDrawer({
             </div>
 
             {showDatePicker && (
-              <div className="mt-2 rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] p-2 flex justify-center overflow-x-auto">
-                <DayPicker
-                  mode="range"
-                  locale={tr}
-                  weekStartsOn={1}
-                  selected={{ from: ymdToDate(checkIn), to: ymdToDate(checkOut) }}
-                  onSelect={handleRangeSelect}
-                />
+              <div className="mt-2 rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] p-2 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[#57534E] text-center">
+                  {pendingFrom
+                    ? "Şimdi çıkış tarihini seçin"
+                    : "Yeni aralık için giriş tarihine dokunun"}
+                </div>
+                <div className="flex justify-center overflow-x-auto">
+                  <DayPicker
+                    mode="range"
+                    locale={tr}
+                    weekStartsOn={1}
+                    selected={
+                      pendingFrom
+                        ? { from: ymdToDate(pendingFrom), to: undefined }
+                        : { from: ymdToDate(checkIn), to: ymdToDate(checkOut) }
+                    }
+                    onSelect={handleRangeSelect}
+                  />
+                </div>
               </div>
             )}
           </div>

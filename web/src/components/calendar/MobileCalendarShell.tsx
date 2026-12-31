@@ -20,7 +20,7 @@ interface MobileCalendarShellProps {
   onJumpToday: () => void;
   onSelectProperty: (id: string) => void;
   onShiftMonth: (delta: number) => void;
-  onOpenQuickHold: (property: Property, day: string) => void;
+  onOpenQuickHold: (property: Property, day: string, suggestedCheckOut?: string) => void;
   onOpenReservation: (reservation: Reservation, property: Property) => void;
 }
 

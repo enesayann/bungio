@@ -275,7 +275,6 @@ public class ReservationRepository {
                   FROM reservations r
                   JOIN properties p ON p.id = r.property_id
                  WHERE r.tenant_id = :tenantId
-                   AND p.active = TRUE
                    AND r.status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
                    AND r.stay_period && daterange(:fromDate, :toDate, '[)')
                 """);

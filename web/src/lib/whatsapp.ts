@@ -3,11 +3,16 @@ import { formatTry } from "@/lib/format";
 import { formatReservationCode } from "@/lib/status";
 
 /**
- * Normalizes a Turkish phone number into digits for wa.me links (905XXXXXXXXX).
+ * Normalizes a Turkish or international phone number into digits for wa.me links.
+ * Preserves non-Turkish international numbers when prefixed with `+` (e.g. +49 170 1234567 -> 491701234567).
  */
 export function normalizeTrPhoneForWa(raw: string | null | undefined): string {
-  const digits = (raw ?? "").replace(/\D/g, "");
+  const trimmed = (raw ?? "").trim();
+  const digits = trimmed.replace(/\D/g, "");
   if (!digits) return "";
+  if (trimmed.startsWith("+") && !digits.startsWith("90")) {
+    return digits.slice(0, 15);
+  }
   if (digits.startsWith("90") && digits.length >= 12) return digits.slice(0, 12);
   if (digits.startsWith("0") && digits.length >= 11) return `9${digits.slice(0, 11)}`;
   if (digits.length === 10) return `90${digits}`;
@@ -16,9 +21,25 @@ export function normalizeTrPhoneForWa(raw: string | null | undefined): string {
 }
 
 /**
- * Formats input cleanly as `+90 5XX XXX XX XX` while typing.
+ * Formats Turkish numbers as `+90 5XX XXX XX XX` while allowing foreign `+` numbers verbatim
+ * (e.g. `+49 170 1234567`, `+44 ...`, `+966 ...`).
  */
 export function formatTrPhoneInput(raw: string): string {
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith("+")) {
+    const afterPlus = trimmed.slice(1).replace(/\D/g, "");
+    if (afterPlus.length === 0) return "+";
+    // Treat as foreign international number if not starting with +90
+    if (
+      (afterPlus.length === 1 && afterPlus !== "9") ||
+      (afterPlus.length >= 2 && !afterPlus.startsWith("90"))
+    ) {
+      const capped = afterPlus.slice(0, 15);
+      const chunks = capped.match(/.{1,3}/g) ?? [capped];
+      return `+${chunks.join(" ")}`;
+    }
+  }
+
   let digits = raw.replace(/\D/g, "");
   if (digits.startsWith("90")) digits = digits.slice(2);
   if (digits.startsWith("0")) digits = digits.slice(1);

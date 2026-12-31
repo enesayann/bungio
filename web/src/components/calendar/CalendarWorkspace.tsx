@@ -59,13 +59,14 @@ export function CalendarWorkspace() {
   const [mobilePropertyId, setMobilePropertyId] = useState("");
 
   const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [allProperties, setAllProperties] = useState<Property[]>([]);
   const [calendar, setCalendar] = useState<CalendarResponse | null>(null);
   const [dashboard, setDashboard] = useState<TodayDashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [manageOpen, setManageOpen] = useState(false);
-  const [vacancyOpen, setVacancyOpen] = useState(false);
+  const [vacancyKey, setVacancyKey] = useState<number | null>(null);
   const [pendingHoldsOpen, setPendingHoldsOpen] = useState(false);
   const [movedInfo, setMovedInfo] = useState<MovedReservationInfo | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
@@ -85,12 +86,13 @@ export function CalendarWorkspace() {
   } | null>(null);
 
   const getQueryWindow = useCallback(() => {
+    // Always fetch 1 day before visible start so morning checkout-only stays on the first day appear cleanly
     if (isDesktop) {
-      return { from: fromDate, to: addDays(fromDate, 14) };
+      return { from: addDays(fromDate, -1), to: addDays(fromDate, 14) };
     }
     if (mobileMode === "monthly") {
       return {
-        from: monthStartYmd(mobileMonthYear, mobileMonthNum),
+        from: addDays(monthStartYmd(mobileMonthYear, mobileMonthNum), -1),
         to: monthEndExclusiveYmd(mobileMonthYear, mobileMonthNum),
       };
     }
@@ -101,14 +103,16 @@ export function CalendarWorkspace() {
     const win = getQueryWindow();
     const qs = new URLSearchParams({ from: win.from, to: win.to });
     if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
-    const [calData, dashData, bizData] = await Promise.all([
+    const [calData, dashData, bizData, allPropsData] = await Promise.all([
       apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`),
       apiRequest<TodayDashboardResponse>("/api/proxy/dashboard/today"),
       apiRequest<Business[]>("/api/proxy/businesses"),
+      apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
     ]);
     setCalendar(calData);
     setDashboard(dashData);
     setBusinesses(bizData);
+    setAllProperties(allPropsData);
     if (calData.properties.length > 0) {
       setMobilePropertyId((prev) =>
         calData.properties.some((p) => p.id === prev) ? prev : calData.properties[0].id
@@ -127,12 +131,14 @@ export function CalendarWorkspace() {
       apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`),
       apiRequest<TodayDashboardResponse>("/api/proxy/dashboard/today"),
       apiRequest<Business[]>("/api/proxy/businesses"),
+      apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
     ])
-      .then(([calData, dashData, bizData]) => {
+      .then(([calData, dashData, bizData, allPropsData]) => {
         if (!active) return;
         setCalendar(calData);
         setDashboard(dashData);
         setBusinesses(bizData);
+        setAllProperties(allPropsData);
         if (calData.properties.length > 0) {
           setMobilePropertyId((prev) =>
             calData.properties.some((p) => p.id === prev) ? prev : calData.properties[0].id
@@ -207,10 +213,10 @@ export function CalendarWorkspace() {
   function handleSelectFromVacancy(
     option: AvailablePropertyOption,
     checkIn: string,
-    checkOut: string,
-    minGuests: number
+    checkOut: string
   ) {
     const matched: Property =
+      allProperties.find((p) => p.id === option.id) ??
       properties.find((p) => p.id === option.id) ?? {
         id: option.id,
         businessId: option.businessId,
@@ -227,12 +233,12 @@ export function CalendarWorkspace() {
         coverImageUrl: null,
         createdAt: "",
       };
-    setVacancyOpen(false);
+    setVacancyKey(null);
     setQuickHoldCtx({
       property: matched,
       checkIn,
       checkOut,
-      guestCount: minGuests > 0 ? String(minGuests) : "",
+      guestCount: "",
       totalAmountTry: option.suggestedTotalTry,
       key: Date.now(),
     });
@@ -256,7 +262,7 @@ export function CalendarWorkspace() {
   return (
     <div className="min-h-dvh bg-[#FAFAF9] flex flex-col">
       <DesktopTopNav
-        onNewReservation={() => setVacancyOpen(true)}
+        onNewReservation={() => setVacancyKey(Date.now())}
         onOpenManage={() => setManageOpen(true)}
       />
 
@@ -286,7 +292,7 @@ export function CalendarWorkspace() {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setVacancyOpen(true)}
+            onClick={() => setVacancyKey(Date.now())}
             className="min-h-[38px] px-2.5 rounded-lg border border-[#14532D] bg-[#DCFCE7]/40 text-[#14532D] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
           >
             <Search size={14} />
@@ -339,7 +345,7 @@ export function CalendarWorkspace() {
 
           <button
             type="button"
-            onClick={() => setVacancyOpen(true)}
+            onClick={() => setVacancyKey(Date.now())}
             className="hidden lg:inline-flex min-h-[38px] px-3.5 rounded-xl border border-[#14532D] bg-white hover:bg-[#DCFCE7]/40 text-xs font-bold text-[#14532D] items-center gap-1.5 cursor-pointer"
           >
             <Search size={14} />
@@ -419,8 +425,13 @@ export function CalendarWorkspace() {
                   setMobileMonthYear(next.year);
                   setMobileMonthNum(next.month);
                 }}
-                onOpenQuickHold={(prop, day) =>
-                  setQuickHoldCtx({ property: prop, checkIn: day, key: Date.now() })
+                onOpenQuickHold={(prop, day, suggestedCheckOut) =>
+                  setQuickHoldCtx({
+                    property: prop,
+                    checkIn: day,
+                    checkOut: suggestedCheckOut,
+                    key: Date.now(),
+                  })
                 }
                 onOpenReservation={(res, prop) =>
                   setDetailCtx({ reservation: res, property: prop, key: Date.now() })
@@ -462,22 +473,27 @@ export function CalendarWorkspace() {
       )}
 
       {/* Center + Yeni now opens 2-step VacancyFinderDrawer */}
-      <MobileBottomNav onNewReservation={() => setVacancyOpen(true)} />
+      <MobileBottomNav onNewReservation={() => setVacancyKey(Date.now())} />
 
-      {/* Vacancy Finder Drawer ("Boş Bak" / "+ Yeni") */}
-      <VacancyFinderDrawer
-        open={vacancyOpen}
-        onOpenChange={setVacancyOpen}
-        businessId={selectedBusinessId || undefined}
-        onSelectForHold={handleSelectFromVacancy}
-      />
+      {/* Vacancy Finder Drawer ("Boş Bak" / "+ Yeni") — fresh mount on open so todayIstanbul() is always current */}
+      {vacancyKey !== null && (
+        <VacancyFinderDrawer
+          key={vacancyKey}
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setVacancyKey(null);
+          }}
+          businessId={selectedBusinessId || undefined}
+          onSelectForHold={handleSelectFromVacancy}
+        />
+      )}
 
-      {/* Pending Holds Urgency Drawer */}
+      {/* Pending Holds Urgency Drawer — receives allProperties so villa names never fall back when filtered */}
       <PendingHoldsDrawer
         open={pendingHoldsOpen}
         onOpenChange={setPendingHoldsOpen}
         holds={dashboard?.activeHolds ?? []}
-        properties={properties}
+        properties={allProperties.length > 0 ? allProperties : properties}
         onOpenPayment={(res, prop) => {
           setPendingHoldsOpen(false);
           setDetailCtx({ reservation: res, property: prop, key: Date.now() });

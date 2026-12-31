@@ -147,6 +147,41 @@ class PaymentLedgerAndCancelIntegrationTest extends AbstractIntegrationTest {
         assertThat(blocked.getBody()).contains("CANCELLATION_AFTER_CHECKIN_NOT_ALLOWED");
     }
 
+    @Test
+    void failedBankRefund_isRetriedAndSettledOnSubsequentAttempt() {
+        PropertyResponse prop = createProperty("RFR-" + UUID.randomUUID().toString().substring(0, 8));
+        LocalDate checkIn = LocalDate.now(ZoneId.of("Europe/Istanbul")).plusDays(12);
+        ReservationResponse hold = createHold(prop.id(), BookingChannel.WEB, checkIn, checkIn.plusDays(2));
+        paySync(hold.id(), PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("6000.00"), "rfr-pay-" + hold.id());
+
+        HttpHeaders ch = new HttpHeaders();
+        ch.set("Idempotency-Key", "rfr-cxl-" + hold.id());
+        CancelReservationResponse cancelled = rest.postForEntity(
+                "/api/v1/reservations/{id}/cancel", new HttpEntity<>(null, ch),
+                CancelReservationResponse.class, hold.id()).getBody();
+        assertThat(cancelled.refundStatus()).isEqualTo("PENDING");
+        UUID refundId = cancelled.refundIntentId();
+
+        // First bank refund attempt is declined -> status transitions to FAILED
+        paymentWorker.processPendingRefunds(50, MockBankMode.DECLINED, 0);
+        String afterDecline = jdbc.sql("SELECT status FROM payment_intents WHERE id = :id")
+                .param("id", refundId)
+                .query(String.class)
+                .single();
+        assertThat(afterDecline).isEqualTo("FAILED");
+
+        // Subsequent retry succeeds -> status transitions to SUCCEEDED and ledger remains balanced
+        paymentWorker.processPendingRefunds(50, MockBankMode.SUCCESS, 0);
+        String afterRetry = jdbc.sql("SELECT status FROM payment_intents WHERE id = :id")
+                .param("id", refundId)
+                .query(String.class)
+                .single();
+        assertThat(afterRetry).isEqualTo("SUCCEEDED");
+
+        TrialBalanceResponse tb = rest.getForObject("/api/v1/ledger/trial-balance", TrialBalanceResponse.class);
+        assertThat(tb.balanced()).isTrue();
+    }
+
     private PropertyResponse createProperty(String code) {
         CreatePropertyRequest req = new CreatePropertyRequest(
                 code, "Villa " + code, "Kirkpinar", 6, new BigDecimal("10000.00"), new BigDecimal("0.30"));

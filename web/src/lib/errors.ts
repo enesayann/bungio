@@ -1,5 +1,6 @@
 const ERROR_MAP: Record<string, string> = {
   INVALID_CREDENTIALS: "E-posta veya şifre hatalı.",
+  AMBIGUOUS_PHONE_LOGIN: "Bu telefon numarası birden fazla hesapta kayıtlı. Lütfen e-posta adresinizle giriş yapın.",
   AUTHENTICATION_REQUIRED: "Oturumunuz sona erdi. Lütfen tekrar giriş yapın.",
   TOKEN_REVOKED: "Oturumunuz kapatıldı. Lütfen tekrar giriş yapın.",
   INVALID_TOKEN: "Geçersiz oturum. Lütfen tekrar giriş yapın.",

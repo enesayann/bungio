@@ -41,9 +41,16 @@ public class MockBankGateway {
             String providerTxId, BigDecimal amountTry, String direction, MockBankMode mode) {
         BankRecord existing = store.get(providerTxId);
         if (existing != null) {
-            return existing.state() == BankTxState.SUCCEEDED
-                    ? GatewayOutcome.SUCCEEDED
-                    : GatewayOutcome.DECLINED;
+            if (existing.state() == BankTxState.SUCCEEDED) {
+                return GatewayOutcome.SUCCEEDED;
+            }
+            // Allow transient declined bank refunds to succeed on subsequent retry attempts
+            // while keeping the original providerTxId intact for reconciliation matching.
+            if ("DEBIT".equals(direction) && mode == MockBankMode.SUCCESS) {
+                store.put(providerTxId, new BankRecord(providerTxId, amountTry, direction, BankTxState.SUCCEEDED));
+                return GatewayOutcome.SUCCEEDED;
+            }
+            return GatewayOutcome.DECLINED;
         }
         return switch (mode) {
             case SUCCESS -> {

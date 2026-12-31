@@ -152,17 +152,24 @@ export function TapeChartGrid({
                 >
                   {days.map((day) => {
                     const isTd = day === today;
+                    const isPast = day < today;
                     const wk = isWeekend(day);
                     return (
                       <button
                         key={`${prop.id}-${day}`}
                         type="button"
+                        disabled={isPast}
                         onClick={() => onTapEmptyCell(prop, day)}
-                        aria-label={`${prop.name} ${day} boş`}
+                        aria-label={`${prop.name} ${day} ${isPast ? "geçmiş" : "boş"}`}
                         className={cn(
-                          "h-full border-r border-[#F0EEEB] transition-colors focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#14532D] cursor-pointer",
-                          isTd ? "bg-[#F0FDF4]" : wk ? "bg-[#FAF9F6]" : "bg-white",
-                          "hover:bg-[#DCFCE7]/50"
+                          "h-full border-r border-[#F0EEEB] transition-colors focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#14532D]",
+                          isPast
+                            ? "bg-[#F5F5F4]/60 cursor-default"
+                            : isTd
+                              ? "bg-[#F0FDF4] hover:bg-[#DCFCE7]/50 cursor-pointer"
+                              : wk
+                                ? "bg-[#FAF9F6] hover:bg-[#DCFCE7]/50 cursor-pointer"
+                                : "bg-white hover:bg-[#DCFCE7]/50 cursor-pointer"
                         )}
                       />
                     );

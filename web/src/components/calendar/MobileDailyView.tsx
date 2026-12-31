@@ -2,6 +2,7 @@
 
 import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import {
+  addDays,
   dateSequence,
   diffDays,
   formatDayHeaderTr,
@@ -25,7 +26,7 @@ interface MobileDailyViewProps {
   onSelectDate: (ymd: string) => void;
   onShiftWeek: (deltaDays: number) => void;
   onJumpToday: () => void;
-  onOpenQuickHold: (property: Property, day: string) => void;
+  onOpenQuickHold: (property: Property, day: string, suggestedCheckOut?: string) => void;
   onOpenReservation: (reservation: Reservation, property: Property) => void;
 }
 
@@ -186,6 +187,10 @@ export function MobileDailyView({
 
           // Case A & B: Vacant afternoon (optionally with morning checkout)
           if (!staying) {
+            const isPastDay = selectedDate < today;
+            const nextDay = addDays(selectedDate, 1);
+            const nextNightOccupied = propRes.some((r) => r.checkIn <= nextDay && nextDay < r.checkOut);
+            const suggestedCheckOut = nextNightOccupied ? nextDay : addDays(selectedDate, 2);
             return (
               <li
                 key={prop.id}
@@ -224,14 +229,16 @@ export function MobileDailyView({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onOpenQuickHold(prop, selectedDate)}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#14532D] hover:bg-[#166534] text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                  >
-                    <Plus size={15} strokeWidth={2.5} />
-                    <span>Yer Tut</span>
-                  </button>
+                  {!isPastDay && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenQuickHold(prop, selectedDate, suggestedCheckOut)}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#14532D] hover:bg-[#166534] text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Plus size={15} strokeWidth={2.5} />
+                      <span>Yer Tut</span>
+                    </button>
+                  )}
                 </div>
               </li>
             );

@@ -103,6 +103,7 @@ public class PaymentService {
             return new PaymentOutcome(acquired.cachedResponse().httpStatus(), cached);
         }
 
+        boolean bankIntentCommitted = false;
         try {
             if (!req.method().isBankChannel()) {
                 PaymentResponse response = txTemplate.execute(status -> {
@@ -117,6 +118,7 @@ public class PaymentService {
 
             PendingSetup setup = txTemplate.execute(
                     status -> createPendingBankIntent(tenantId, reservationId, req.method(), normalizedAmount));
+            bankIntentCommitted = true;
 
             GatewayOutcome gatewayOutcome = mockBankGateway.charge(
                     setup.intent().providerTxId(), setup.intent().amountTry(), mockBankMode);
@@ -157,7 +159,9 @@ public class PaymentService {
                 }
             };
         } catch (DataAccessException ex) {
-            idempotencyService.release(SCOPE_PAY, idempotencyKey);
+            if (!bankIntentCommitted) {
+                idempotencyService.release(SCOPE_PAY, idempotencyKey);
+            }
             if ("23505".equals(GlobalExceptionHandler.extractSqlState(ex))) {
                 throw new ApiException(
                         HttpStatus.CONFLICT,
@@ -166,7 +170,9 @@ public class PaymentService {
             }
             throw ex;
         } catch (RuntimeException ex) {
-            idempotencyService.release(SCOPE_PAY, idempotencyKey);
+            if (!bankIntentCommitted) {
+                idempotencyService.release(SCOPE_PAY, idempotencyKey);
+            }
             throw ex;
         }
     }

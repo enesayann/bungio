@@ -403,6 +403,40 @@ class MultiTenantAuthOwnerAndPublicIntegrationTest extends AbstractIntegrationTe
                 String.class);
         assertThat(wrongPwd.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(wrongPwd.getBody()).contains("INVALID_CREDENTIALS");
+
+        // Second operator shares the same phone with a different password -> both can sign in cleanly
+        String email2 = "phone2-" + UUID.randomUUID() + "@test.local";
+        rest.postForEntity(
+                "/api/v1/auth/register",
+                new HttpEntity<>(new RegisterOperatorRequest(
+                        "Telefon Giris Villa 2", "Test Isletmeci 2", email2, "BaskaSifre2026!", phone, null, null), anon),
+                AuthResponse.class);
+        ResponseEntity<AuthResponse> login1 = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(formattedPhone, "GucluSifre2026!"), anon),
+                AuthResponse.class);
+        ResponseEntity<AuthResponse> login2 = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(formattedPhone, "BaskaSifre2026!"), anon),
+                AuthResponse.class);
+        assertThat(login1.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login1.getBody().user().email()).isEqualTo(uniqueEmail);
+        assertThat(login2.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(login2.getBody().user().email()).isEqualTo(email2);
+
+        // Third operator shares phone AND password with first -> 409 AMBIGUOUS_PHONE_LOGIN
+        String email3 = "phone3-" + UUID.randomUUID() + "@test.local";
+        rest.postForEntity(
+                "/api/v1/auth/register",
+                new HttpEntity<>(new RegisterOperatorRequest(
+                        "Telefon Giris Villa 3", "Test Isletmeci 3", email3, "GucluSifre2026!", phone, null, null), anon),
+                AuthResponse.class);
+        ResponseEntity<String> ambiguous = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(formattedPhone, "GucluSifre2026!"), anon),
+                String.class);
+        assertThat(ambiguous.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ambiguous.getBody()).contains("AMBIGUOUS_PHONE_LOGIN");
     }
 
     private AuthResponse registerOperator(String businessName, String email) {

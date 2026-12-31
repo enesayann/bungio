@@ -38,7 +38,7 @@ interface MobileMonthlyViewProps {
   reservations: Reservation[];
   onSelectProperty: (id: string) => void;
   onShiftMonth: (delta: number) => void;
-  onOpenQuickHold: (property: Property, day: string) => void;
+  onOpenQuickHold: (property: Property, day: string, suggestedCheckOut?: string) => void;
   onOpenReservation: (reservation: Reservation, property: Property) => void;
 }
 
@@ -155,7 +155,7 @@ export function MobileMonthlyView({
                   onClick={() => {
                     if (staying) {
                       onOpenReservation(staying, activeProp);
-                    } else {
+                    } else if (day >= today) {
                       onOpenQuickHold(activeProp, day);
                     }
                   }}

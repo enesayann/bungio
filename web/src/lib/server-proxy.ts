@@ -36,13 +36,19 @@ export function verifySameOrigin(request: NextRequest): boolean {
 }
 
 export function forwardedHeaders(request: NextRequest): Record<string, string> {
-  const incomingXff = request.headers.get("x-forwarded-for");
-  const realIp = request.headers.get("x-real-ip");
-  const clientIp = incomingXff?.trim() || realIp?.trim() || "127.0.0.1";
+  const headers: Record<string, string> = {};
 
-  const headers: Record<string, string> = {
-    "X-Forwarded-For": clientIp,
-  };
+  // Only forward client-facing proxy IP headers when explicitly behind a trusted reverse proxy.
+  // Otherwise omit X-Forwarded-For so Spring Boot sees the real peer IP and spoofing is impossible.
+  if (process.env.VILLAGOV_TRUST_PROXY === "true") {
+    const incomingXff = request.headers.get("x-forwarded-for");
+    const realIp = request.headers.get("x-real-ip");
+    const clientIp = incomingXff?.trim() || realIp?.trim();
+    if (clientIp) {
+      headers["X-Forwarded-For"] = clientIp;
+    }
+  }
+
   const idempotencyKey = request.headers.get("idempotency-key");
   if (idempotencyKey) {
     headers["Idempotency-Key"] = idempotencyKey;

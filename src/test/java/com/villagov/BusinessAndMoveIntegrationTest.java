@@ -346,6 +346,40 @@ class BusinessAndMoveIntegrationTest extends AbstractIntegrationTest {
                 new ParameterizedTypeReference<List<BusinessResponse>>() {}).getBody();
     }
 
+    @Test
+    void deactivatedPropertyWithActiveReservationRemainsVisibleInCalendar() {
+        AuthResponse tenant = registerOperator("Pasif Villa Test", "pasif-" + UUID.randomUUID() + "@test.local");
+        HttpHeaders auth = bearer(tenant.accessToken());
+        BusinessResponse biz = rest.exchange(
+                "/api/v1/businesses", HttpMethod.GET, new HttpEntity<>(null, auth),
+                new ParameterizedTypeReference<List<BusinessResponse>>() {}).getBody().get(0);
+
+        PropertyResponse withStay = createPropertyAs(auth, "INACT-STAY", "Dolu Pasif Villa", 4, "9000.00", biz.id());
+        PropertyResponse emptyInactive = createPropertyAs(auth, "INACT-EMP", "Bos Pasif Villa", 4, "9000.00", biz.id());
+
+        LocalDate base = LocalDate.now(ISTANBUL).plusDays(5);
+        ReservationResponse hold = createHoldAs(auth, withStay.id(), "Aktif Misafir", base, base.plusDays(2));
+
+        // Deactivate both properties
+        rest.exchange(
+                "/api/v1/properties/{id}", HttpMethod.PATCH,
+                new HttpEntity<>(new UpdatePropertyRequest(null, null, null, null, null, false, null, null, null), auth),
+                PropertyResponse.class, withStay.id());
+        rest.exchange(
+                "/api/v1/properties/{id}", HttpMethod.PATCH,
+                new HttpEntity<>(new UpdatePropertyRequest(null, null, null, null, null, false, null, null, null), auth),
+                PropertyResponse.class, emptyInactive.id());
+
+        CalendarResponse cal = rest.exchange(
+                "/api/v1/calendar?from={f}&to={t}", HttpMethod.GET,
+                new HttpEntity<>(null, auth), CalendarResponse.class, base, base.plusDays(5)).getBody();
+
+        assertThat(cal.properties()).extracting(PropertyResponse::id)
+                .contains(withStay.id())
+                .doesNotContain(emptyInactive.id());
+        assertThat(cal.reservations()).extracting(ReservationResponse::id).contains(hold.id());
+    }
+
     private PropertyResponse createPropertyAs(
             HttpHeaders auth, String code, String name, int maxGuests, String rate, UUID businessId) {
         ResponseEntity<PropertyResponse> resp = rest.postForEntity(

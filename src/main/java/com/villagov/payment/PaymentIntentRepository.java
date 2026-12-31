@@ -191,12 +191,30 @@ public class PaymentIntentRepository {
 
     @Transactional
     public List<PaymentIntentRow> claimPendingRefunds(Instant now, Instant leaseUntil, int limit) {
+        return claimRetryableRefunds(now, now, leaseUntil, limit);
+    }
+
+    /**
+     * Claims both PENDING refunds and transiently FAILED bank-channel refunds (bounded at version &lt; 5)
+     * whose updated_at is older than or equal to retryBefore so declined refunds are retried safely.
+     */
+    @Transactional
+    public List<PaymentIntentRow> claimRetryableRefunds(
+            Instant retryBefore, Instant now, Instant leaseUntil, int limit) {
         return jdbc.sql("""
                 WITH due AS (
                     SELECT id
                       FROM payment_intents
                      WHERE kind = 'REFUND'
-                       AND status = 'PENDING'
+                       AND (
+                           status = 'PENDING'
+                           OR (
+                               method IN ('IBAN', 'POS')
+                               AND status = 'FAILED'
+                               AND version < 5
+                               AND updated_at <= :retryBefore
+                           )
+                       )
                        AND (locked_until IS NULL OR locked_until <= :now)
                      ORDER BY created_at ASC
                      LIMIT :limit
@@ -209,6 +227,7 @@ public class PaymentIntentRepository {
                 RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
                           pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
                 """)
+                .param("retryBefore", Timestamp.from(retryBefore))
                 .param("now", Timestamp.from(now))
                 .param("leaseUntil", Timestamp.from(leaseUntil))
                 .param("limit", limit)
