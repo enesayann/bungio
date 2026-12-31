@@ -33,6 +33,13 @@ public final class ReconciliationDtos {
             BigDecimal ledgerAmountTry,
             Map<String, Object> details) {}
 
+    public record FallbackMatchDetail(
+            String providerTxId,
+            UUID paymentIntentId,
+            BigDecimal amountTry,
+            String txType,
+            boolean ambiguous) {}
+
     public record ReconciliationRunSummary(
             UUID runId,
             LocalDate businessDate,
@@ -40,9 +47,34 @@ public final class ReconciliationDtos {
             int totalBankRecords,
             int totalLedgerRecords,
             int matchedCount,
+            int fallbackMatchedCount,
             int mismatchCount,
             long durationMs,
-            Instant createdAt) {}
+            Instant createdAt) {
+
+        public ReconciliationRunSummary(
+                UUID runId,
+                LocalDate businessDate,
+                String sourceFileHash,
+                int totalBankRecords,
+                int totalLedgerRecords,
+                int matchedCount,
+                int mismatchCount,
+                long durationMs,
+                Instant createdAt) {
+            this(
+                    runId,
+                    businessDate,
+                    sourceFileHash,
+                    totalBankRecords,
+                    totalLedgerRecords,
+                    matchedCount,
+                    0,
+                    mismatchCount,
+                    durationMs,
+                    createdAt);
+        }
+    }
 
     public record ReconciliationRunResponse(
             UUID runId,
@@ -51,8 +83,37 @@ public final class ReconciliationDtos {
             int totalBankRecords,
             int totalLedgerRecords,
             int matchedCount,
+            int fallbackMatchedCount,
             int mismatchCount,
             long durationMs,
             Instant createdAt,
-            List<MismatchDetail> mismatches) {}
+            List<MismatchDetail> mismatches,
+            List<FallbackMatchDetail> fallbackMatches) {
+
+        public ReconciliationRunResponse(
+                UUID runId,
+                LocalDate businessDate,
+                String sourceFileHash,
+                int totalBankRecords,
+                int totalLedgerRecords,
+                int matchedCount,
+                int mismatchCount,
+                long durationMs,
+                Instant createdAt,
+                List<MismatchDetail> mismatches) {
+            this(
+                    runId,
+                    businessDate,
+                    sourceFileHash,
+                    totalBankRecords,
+                    totalLedgerRecords,
+                    matchedCount,
+                    0,
+                    mismatchCount,
+                    durationMs,
+                    createdAt,
+                    mismatches,
+                    List.of());
+        }
+    }
 }

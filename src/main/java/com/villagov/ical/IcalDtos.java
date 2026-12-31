@@ -22,7 +22,22 @@ public final class IcalDtos {
             String lastStatus,
             String lastError,
             int importedCount,
-            Instant createdAt) {}
+            int skippedConflicts,
+            Instant createdAt) {
+
+        public IcalFeedResponse(
+                UUID id,
+                UUID propertyId,
+                String name,
+                String feedUrl,
+                Instant lastSyncedAt,
+                String lastStatus,
+                String lastError,
+                int importedCount,
+                Instant createdAt) {
+            this(id, propertyId, name, feedUrl, lastSyncedAt, lastStatus, lastError, importedCount, 0, createdAt);
+        }
+    }
 
     public record IcalSyncResultResponse(
             IcalFeedResponse feed,

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.villagov.auth.TenantContext;
 import com.villagov.common.ApiException;
 import com.villagov.reconciliation.ReconciliationDtos.BankStatementItem;
+import com.villagov.reconciliation.ReconciliationDtos.FallbackMatchDetail;
 import com.villagov.reconciliation.ReconciliationDtos.MismatchDetail;
 import com.villagov.reconciliation.ReconciliationDtos.ReconciliationRunResponse;
 import com.villagov.reconciliation.ReconciliationDtos.ReconciliationRunSummary;
@@ -87,7 +88,7 @@ public class ReconciliationService {
         int clamped = Math.max(1, Math.min(limit, 100));
         return jdbc.sql("""
                 SELECT id, business_date, source_file_hash, total_bank_records, total_ledger_records,
-                       matched_count, mismatch_count, duration_ms, created_at
+                       matched_count, fallback_matched_count, mismatch_count, duration_ms, created_at
                   FROM reconciliation_runs
                  WHERE tenant_id = :tenantId
                  ORDER BY created_at DESC
@@ -102,6 +103,7 @@ public class ReconciliationService {
                         rs.getInt("total_bank_records"),
                         rs.getInt("total_ledger_records"),
                         rs.getInt("matched_count"),
+                        rs.getInt("fallback_matched_count"),
                         rs.getInt("mismatch_count"),
                         rs.getLong("duration_ms"),
                         rs.getTimestamp("created_at").toInstant()))
@@ -131,14 +133,22 @@ public class ReconciliationService {
         Instant dayEndUtc = businessDate.plusDays(1).atStartOfDay(businessZoneId).toInstant();
 
         List<LedgerBankTx> ledgerTxs = jdbc.sql("""
-                SELECT id, provider_tx_id, amount_try, kind
-                  FROM payment_intents
-                 WHERE tenant_id = :tenantId
-                   AND status = 'SUCCEEDED'
-                   AND method IN ('IBAN', 'POS')
-                   AND provider_tx_id IS NOT NULL
-                   AND settled_at >= :startUtc
-                   AND settled_at < :endUtc
+                SELECT pi.id, pi.provider_tx_id, pi.amount_try, pi.kind
+                  FROM payment_intents pi
+                 WHERE pi.tenant_id = :tenantId
+                   AND pi.status = 'SUCCEEDED'
+                   AND pi.method IN ('IBAN', 'POS')
+                   AND pi.kind <> 'REVERSAL'
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM payment_intents rev
+                        WHERE rev.reversed_intent_id = pi.id
+                          AND rev.kind = 'REVERSAL'
+                          AND rev.status = 'SUCCEEDED'
+                   )
+                   AND pi.settled_at >= :startUtc
+                   AND pi.settled_at < :endUtc
+                 ORDER BY pi.settled_at ASC, pi.id ASC
                 """)
                 .param("tenantId", tenantId)
                 .param("startUtc", Timestamp.from(dayStartUtc))
@@ -155,13 +165,38 @@ public class ReconciliationService {
                 .list();
 
         Map<String, LedgerBankTx> ledgerByTxId = new HashMap<>(ledgerTxs.size() * 2);
+        List<LedgerBankTx> manualFallbackPool = new ArrayList<>();
         for (LedgerBankTx tx : ledgerTxs) {
-            ledgerByTxId.put(tx.providerTxId(), tx);
+            if (tx.providerTxId() != null && !tx.providerTxId().isBlank()) {
+                ledgerByTxId.put(tx.providerTxId(), tx);
+            } else {
+                manualFallbackPool.add(tx);
+            }
+        }
+
+        // Pre-compute (txType, amount) multiplicities to flag ambiguous fallback matches
+        Map<String, Integer> ledgerFallbackCounts = new HashMap<>();
+        for (LedgerBankTx tx : manualFallbackPool) {
+            String key = tx.expectedTxType() + "|" + tx.amountTry().toPlainString();
+            ledgerFallbackCounts.merge(key, 1, Integer::sum);
+        }
+        Map<String, Integer> bankUnrefCounts = new HashMap<>();
+        Set<String> previewBankTxIds = new HashSet<>(bankItems.size() * 2);
+        for (BankStatementItem item : bankItems) {
+            if (!previewBankTxIds.add(item.providerTxId())) {
+                continue;
+            }
+            if (!ledgerByTxId.containsKey(item.providerTxId())) {
+                String key = item.txType() + "|" + item.amountTry().toPlainString();
+                bankUnrefCounts.merge(key, 1, Integer::sum);
+            }
         }
 
         List<MismatchDetail> mismatches = new ArrayList<>();
+        List<FallbackMatchDetail> fallbackMatches = new ArrayList<>();
         Set<String> seenBankTxIds = new HashSet<>(bankItems.size() * 2);
         Set<String> matchedLedgerTxIds = new HashSet<>();
+        Set<UUID> matchedManualIntentIds = new HashSet<>();
         int matchedCount = 0;
 
         for (BankStatementItem item : bankItems) {
@@ -182,44 +217,67 @@ public class ReconciliationService {
             }
 
             LedgerBankTx ledger = ledgerByTxId.get(txId);
-            if (ledger == null) {
-                mismatches.add(new MismatchDetail(
-                        UUID.randomUUID(),
-                        MismatchType.MISSING_IN_LEDGER,
-                        txId,
-                        null,
-                        bankAmount,
-                        null,
-                        Map.of("reason", "Present in bank statement but missing from settled ledger", "bankTxType", bankType)));
+            if (ledger != null) {
+                matchedLedgerTxIds.add(txId);
+
+                if (!ledger.expectedTxType().equals(bankType)) {
+                    mismatches.add(new MismatchDetail(
+                            UUID.randomUUID(),
+                            MismatchType.DIRECTION_MISMATCH,
+                            txId,
+                            ledger.paymentIntentId(),
+                            bankAmount,
+                            ledger.amountTry(),
+                            Map.of("expectedTxType", ledger.expectedTxType(), "bankTxType", bankType)));
+                } else if (ledger.amountTry().compareTo(bankAmount) != 0) {
+                    mismatches.add(new MismatchDetail(
+                            UUID.randomUUID(),
+                            MismatchType.AMOUNT_MISMATCH,
+                            txId,
+                            ledger.paymentIntentId(),
+                            bankAmount,
+                            ledger.amountTry(),
+                            Map.of("differenceTry", bankAmount.subtract(ledger.amountTry()).toPlainString())));
+                } else {
+                    matchedCount++;
+                }
                 continue;
             }
 
-            matchedLedgerTxIds.add(txId);
-
-            if (!ledger.expectedTxType().equals(bankType)) {
-                mismatches.add(new MismatchDetail(
-                        UUID.randomUUID(),
-                        MismatchType.DIRECTION_MISMATCH,
-                        txId,
-                        ledger.paymentIntentId(),
-                        bankAmount,
-                        ledger.amountTry(),
-                        Map.of("expectedTxType", ledger.expectedTxType(), "bankTxType", bankType)));
-            } else if (ledger.amountTry().compareTo(bankAmount) != 0) {
-                mismatches.add(new MismatchDetail(
-                        UUID.randomUUID(),
-                        MismatchType.AMOUNT_MISMATCH,
-                        txId,
-                        ledger.paymentIntentId(),
-                        bankAmount,
-                        ledger.amountTry(),
-                        Map.of("differenceTry", bankAmount.subtract(ledger.amountTry()).toPlainString())));
-            } else {
-                matchedCount++;
+            // Fallback matching for manual bank payments entered without a bank reference:
+            // match the first unused same-day entry with identical direction and exact amount.
+            LedgerBankTx manualMatch = null;
+            for (LedgerBankTx candidate : manualFallbackPool) {
+                if (matchedManualIntentIds.contains(candidate.paymentIntentId())) {
+                    continue;
+                }
+                if (candidate.expectedTxType().equals(bankType)
+                        && candidate.amountTry().compareTo(bankAmount) == 0) {
+                    manualMatch = candidate;
+                    break;
+                }
             }
+            if (manualMatch != null) {
+                matchedManualIntentIds.add(manualMatch.paymentIntentId());
+                String key = bankType + "|" + bankAmount.toPlainString();
+                boolean ambiguous = ledgerFallbackCounts.getOrDefault(key, 0) > 1
+                        || bankUnrefCounts.getOrDefault(key, 0) > 1;
+                fallbackMatches.add(new FallbackMatchDetail(
+                        txId, manualMatch.paymentIntentId(), bankAmount, bankType, ambiguous));
+                continue;
+            }
+
+            mismatches.add(new MismatchDetail(
+                    UUID.randomUUID(),
+                    MismatchType.MISSING_IN_LEDGER,
+                    txId,
+                    null,
+                    bankAmount,
+                    null,
+                    Map.of("reason", "Present in bank statement but missing from settled ledger", "bankTxType", bankType)));
         }
 
-        for (LedgerBankTx ledger : ledgerTxs) {
+        for (LedgerBankTx ledger : ledgerByTxId.values()) {
             if (!matchedLedgerTxIds.contains(ledger.providerTxId())) {
                 mismatches.add(new MismatchDetail(
                         UUID.randomUUID(),
@@ -231,6 +289,21 @@ public class ReconciliationService {
                         Map.of("reason", "Settled in ledger but absent from bank statement", "expectedTxType", ledger.expectedTxType())));
             }
         }
+        for (LedgerBankTx manual : manualFallbackPool) {
+            if (!matchedManualIntentIds.contains(manual.paymentIntentId())) {
+                String syntheticRef = "MANUAL-" + manual.paymentIntentId().toString().substring(0, 8);
+                mismatches.add(new MismatchDetail(
+                        UUID.randomUUID(),
+                        MismatchType.MISSING_IN_BANK,
+                        syntheticRef,
+                        manual.paymentIntentId(),
+                        null,
+                        manual.amountTry(),
+                        Map.of(
+                                "reason", "Manual payment without bank reference absent from bank statement",
+                                "expectedTxType", manual.expectedTxType())));
+            }
+        }
 
         long durationMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
         UUID runId = UUID.randomUUID();
@@ -239,10 +312,10 @@ public class ReconciliationService {
         jdbc.sql("""
                 INSERT INTO reconciliation_runs (
                     id, tenant_id, business_date, source_file_hash, total_bank_records, total_ledger_records,
-                    matched_count, mismatch_count, duration_ms, created_at
+                    matched_count, fallback_matched_count, fallback_matches, mismatch_count, duration_ms, created_at
                 ) VALUES (
                     :id, :tenantId, :bdate, :hash, :bankCnt, :ledgerCnt,
-                    :matched, :mismatched, :dur, :now
+                    :matched, :fallbackMatched, CAST(:fallbackJson AS jsonb), :mismatched, :dur, :now
                 )
                 """)
                 .param("id", runId)
@@ -252,6 +325,8 @@ public class ReconciliationService {
                 .param("bankCnt", bankItems.size())
                 .param("ledgerCnt", ledgerTxs.size())
                 .param("matched", matchedCount)
+                .param("fallbackMatched", fallbackMatches.size())
+                .param("fallbackJson", toJson(fallbackMatches))
                 .param("mismatched", mismatches.size())
                 .param("dur", durationMs)
                 .param("now", Timestamp.from(now))
@@ -290,17 +365,20 @@ public class ReconciliationService {
                 bankItems.size(),
                 ledgerTxs.size(),
                 matchedCount,
+                fallbackMatches.size(),
                 mismatches.size(),
                 durationMs,
                 now,
-                mismatches);
+                mismatches,
+                fallbackMatches);
     }
 
     public ReconciliationRunResponse getRun(UUID runId) {
         UUID tenantId = TenantContext.requireTenantId();
         var header = jdbc.sql("""
                 SELECT id, business_date, source_file_hash, total_bank_records, total_ledger_records,
-                       matched_count, mismatch_count, duration_ms, created_at
+                       matched_count, fallback_matched_count, fallback_matches::text,
+                       mismatch_count, duration_ms, created_at
                   FROM reconciliation_runs
                  WHERE id = :id AND tenant_id = :tenantId
                 """)
@@ -313,10 +391,12 @@ public class ReconciliationService {
                         rs.getInt("total_bank_records"),
                         rs.getInt("total_ledger_records"),
                         rs.getInt("matched_count"),
+                        rs.getInt("fallback_matched_count"),
                         rs.getInt("mismatch_count"),
                         rs.getLong("duration_ms"),
                         rs.getTimestamp("created_at").toInstant(),
-                        List.of()))
+                        List.of(),
+                        fromFallbackJson(rs.getString("fallback_matches"))))
                 .optional()
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RECONCILIATION_RUN_NOT_FOUND", "Reconciliation run not found: " + runId));
@@ -345,10 +425,12 @@ public class ReconciliationService {
                 header.totalBankRecords(),
                 header.totalLedgerRecords(),
                 header.matchedCount(),
+                header.fallbackMatchedCount(),
                 header.mismatchCount(),
                 header.durationMs(),
                 header.createdAt(),
-                mismatches);
+                mismatches,
+                header.fallbackMatches());
     }
 
     private List<BankStatementItem> validateAndNormalizeItems(List<BankStatementItem> items) {
@@ -445,6 +527,17 @@ public class ReconciliationService {
             return objectMapper.readValue(json, new TypeReference<>() {});
         } catch (Exception e) {
             return Map.of();
+        }
+    }
+
+    private List<FallbackMatchDetail> fromFallbackJson(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
         }
     }
 }

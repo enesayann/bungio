@@ -338,6 +338,7 @@ public class ReservationService {
                         tenantId,
                         "REVENUE_RECOGNITION",
                         revRefId,
+                        res.id(),
                         "Full stay revenue recognized after total adjustment for reservation " + res.id(),
                         List.of(
                                 PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, normalizedNewTotal),
@@ -353,6 +354,7 @@ public class ReservationService {
                                 tenantId,
                                 "AGENCY_COMMISSION_ACCRUAL",
                                 revRefId,
+                                res.id(),
                                 "Agency commission accrued for reservation " + res.id(),
                                 List.of(
                                         PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
@@ -757,15 +759,9 @@ public class ReservationService {
                 BigDecimal nextTotal = res.totalAmountTry();
                 ReservationStatus nextStatus = res.status();
                 BigDecimal paid = paymentIntentRepository.sumSucceededNonRefundPayments(reservationId);
+                boolean reopenedFromPaidInFull = false;
                 if (req.newTotalAmountTry() != null) {
                     BigDecimal requestedTotal = req.newTotalAmountTry().setScale(2, RoundingMode.HALF_UP);
-                    if (res.status() == ReservationStatus.PAID_IN_FULL
-                            && requestedTotal.compareTo(res.totalAmountTry()) != 0) {
-                        throw new ApiException(
-                                HttpStatus.CONFLICT,
-                                "ALREADY_PAID_IN_FULL",
-                                "Cannot modify total amount on a PAID_IN_FULL reservation.");
-                    }
                     if (requestedTotal.compareTo(paid) < 0) {
                         throw new ApiException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
@@ -774,7 +770,12 @@ public class ReservationService {
                                         + ") cannot be less than already paid amount (" + paid.toPlainString() + ").");
                     }
                     nextTotal = requestedTotal;
-                    if (paid.compareTo(BigDecimal.ZERO) > 0 && nextTotal.compareTo(paid) == 0) {
+                    if (res.status() == ReservationStatus.PAID_IN_FULL && requestedTotal.compareTo(paid) > 0) {
+                        nextStatus = ReservationStatus.CONFIRMED;
+                        reopenedFromPaidInFull = true;
+                    } else if (res.status() != ReservationStatus.PAID_IN_FULL
+                            && paid.compareTo(BigDecimal.ZERO) > 0
+                            && nextTotal.compareTo(paid) == 0) {
                         nextStatus = ReservationStatus.PAID_IN_FULL;
                     }
                 }
@@ -789,7 +790,35 @@ public class ReservationService {
                             "Reservation state changed concurrently during reschedule.");
                 }
 
-                if (nextStatus == ReservationStatus.PAID_IN_FULL
+                if (reopenedFromPaidInFull && ledgerService.hasRevenueRecognized(tenantId, res.id())) {
+                    UUID revReversalRefId = UUID.randomUUID();
+                    ledgerService.postEntry(
+                            tenantId,
+                            "REVENUE_REVERSAL",
+                            revReversalRefId,
+                            res.id(),
+                            "Revenue reversed due to reschedule increasing total for reservation " + res.id(),
+                            List.of(
+                                    PostingLine.debit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry()),
+                                    PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, res.totalAmountTry())));
+                    if (res.channel() == BookingChannel.AGENCY
+                            && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
+                        BigDecimal commission = res.totalAmountTry()
+                                .multiply(res.agencyCommissionRatio())
+                                .setScale(2, RoundingMode.HALF_UP);
+                        if (commission.compareTo(BigDecimal.ZERO) > 0) {
+                            ledgerService.postEntry(
+                                    tenantId,
+                                    "AGENCY_COMMISSION_REVERSAL",
+                                    revReversalRefId,
+                                    res.id(),
+                                    "Agency commission reversed due to reschedule for reservation " + res.id(),
+                                    List.of(
+                                            PostingLine.debit(LedgerAccountCode.AGENCY_PAYABLE, commission),
+                                            PostingLine.credit(LedgerAccountCode.AGENCY_COMMISSION, commission)));
+                        }
+                    }
+                } else if (nextStatus == ReservationStatus.PAID_IN_FULL
                         && res.status() != ReservationStatus.PAID_IN_FULL
                         && !ledgerService.hasRevenueRecognized(tenantId, res.id())) {
                     UUID revRefId = ledgerService.hasRevenueRecognitionRef(tenantId, res.id())
@@ -799,6 +828,7 @@ public class ReservationService {
                             tenantId,
                             "REVENUE_RECOGNITION",
                             revRefId,
+                            res.id(),
                             "Full stay revenue recognized on reschedule for reservation " + res.id(),
                             List.of(
                                     PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, nextTotal),
@@ -813,6 +843,7 @@ public class ReservationService {
                                     tenantId,
                                     "AGENCY_COMMISSION_ACCRUAL",
                                     revRefId,
+                                    res.id(),
                                     "Agency commission accrued for reservation " + res.id(),
                                     List.of(
                                             PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),

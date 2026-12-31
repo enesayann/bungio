@@ -212,7 +212,7 @@ class OwnerPortalService {
         Instant endUtc = monthEndExclusive.atStartOfDay(businessZoneId).toInstant();
         BigDecimal collected = jdbc.sql("""
                 SELECT COALESCE(SUM(
-                    CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END
+                    CASE WHEN pi.kind IN ('REFUND', 'REVERSAL') THEN -pi.amount_try ELSE pi.amount_try END
                 ), 0.00)
                   FROM payment_intents pi
                   JOIN reservations r ON r.id = pi.reservation_id

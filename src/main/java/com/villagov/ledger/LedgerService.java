@@ -47,6 +47,17 @@ public class LedgerService {
     @Transactional(propagation = Propagation.MANDATORY)
     public UUID postEntry(
             UUID tenantId, String referenceType, UUID referenceId, String description, List<PostingLine> lines) {
+        return postEntry(tenantId, referenceType, referenceId, null, description, lines);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID postEntry(
+            UUID tenantId,
+            String referenceType,
+            UUID referenceId,
+            UUID reservationId,
+            String description,
+            List<PostingLine> lines) {
         validateBalancedLines(lines);
 
         UUID existingId = jdbc.sql("""
@@ -67,17 +78,32 @@ public class LedgerService {
         UUID entryId = UUID.randomUUID();
         Instant now = clock.instant();
 
-        jdbc.sql("""
-                INSERT INTO ledger_entries (id, tenant_id, reference_type, reference_id, description, created_at)
-                VALUES (:id, :tenantId, :refType, :refId, :desc, :now)
-                """)
-                .param("id", entryId)
-                .param("tenantId", tenantId)
-                .param("refType", referenceType)
-                .param("refId", referenceId)
-                .param("desc", description)
-                .param("now", Timestamp.from(now))
-                .update();
+        if (reservationId == null) {
+            jdbc.sql("""
+                    INSERT INTO ledger_entries (id, tenant_id, reference_type, reference_id, description, created_at)
+                    VALUES (:id, :tenantId, :refType, :refId, :desc, :now)
+                    """)
+                    .param("id", entryId)
+                    .param("tenantId", tenantId)
+                    .param("refType", referenceType)
+                    .param("refId", referenceId)
+                    .param("desc", description)
+                    .param("now", Timestamp.from(now))
+                    .update();
+        } else {
+            jdbc.sql("""
+                    INSERT INTO ledger_entries (id, tenant_id, reference_type, reference_id, reservation_id, description, created_at)
+                    VALUES (:id, :tenantId, :refType, :refId, :reservationId, :desc, :now)
+                    """)
+                    .param("id", entryId)
+                    .param("tenantId", tenantId)
+                    .param("refType", referenceType)
+                    .param("refId", referenceId)
+                    .param("reservationId", reservationId)
+                    .param("desc", description)
+                    .param("now", Timestamp.from(now))
+                    .update();
+        }
 
         for (PostingLine l : lines) {
             UUID accountId = accountIds.get(l.account().name());
@@ -122,7 +148,8 @@ public class LedgerService {
                      WHERE le.tenant_id = :tenantId
                        AND le.reference_type = 'REVENUE_RECOGNITION'
                        AND (
-                           le.reference_id = :resId
+                           le.reservation_id = :resId
+                           OR le.reference_id = :resId
                            OR le.reference_id IN (
                                SELECT pi.id FROM payment_intents pi
                                 WHERE pi.tenant_id = :tenantId AND pi.reservation_id = :resId
@@ -143,7 +170,8 @@ public class LedgerService {
                      WHERE le.tenant_id = :tenantId
                        AND le.reference_type = 'REVENUE_REVERSAL'
                        AND (
-                           le.reference_id = :resId
+                           le.reservation_id = :resId
+                           OR le.reference_id = :resId
                            OR le.reference_id IN (
                                SELECT pi.id FROM payment_intents pi
                                 WHERE pi.tenant_id = :tenantId AND pi.reservation_id = :resId

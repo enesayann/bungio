@@ -345,6 +345,18 @@ public class PaymentIntentRepository {
                 .update();
     }
 
+    public int markReversed(UUID intentId, Instant now) {
+        return jdbc.sql("""
+                UPDATE payment_intents
+                   SET is_reversed = TRUE,
+                       updated_at = :now
+                 WHERE id = :id
+                """)
+                .param("id", intentId)
+                .param("now", Timestamp.from(now))
+                .update();
+    }
+
     private String baseSelect() {
         return """
                 SELECT id, tenant_id, reservation_id, kind, amount_try, method, provider_tx_id,

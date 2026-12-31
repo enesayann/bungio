@@ -99,11 +99,17 @@ public class PaymentService {
                     "Payment amount must be greater than zero.");
         }
         BigDecimal normalizedAmount = req.amountTry().setScale(2, RoundingMode.HALF_UP);
+        String normalizedBankRef = (req.method().isBankChannel()
+                && req.bankReference() != null
+                && !req.bankReference().isBlank())
+                ? req.bankReference().trim()
+                : null;
 
         String hash = idempotencyService.hashPayload(Map.of(
                 "reservationId", reservationId.toString(),
                 "method", req.method().name(),
-                "amountTry", normalizedAmount.toPlainString()));
+                "amountTry", normalizedAmount.toPlainString(),
+                "bankReference", normalizedBankRef != null ? normalizedBankRef : ""));
 
         AcquireResult acquired = idempotencyService.acquire(SCOPE_PAY, idempotencyKey, hash);
         if (acquired.replay()) {
@@ -116,8 +122,8 @@ public class PaymentService {
         try {
             if (!bankGatewayEnabled || !req.method().isBankChannel()) {
                 PaymentResponse response = txTemplate.execute(status -> {
-                    PaymentResponse resp =
-                            processManualPayment(tenantId, reservationId, req.method(), normalizedAmount);
+                    PaymentResponse resp = processManualPayment(
+                            tenantId, reservationId, req.method(), normalizedAmount, normalizedBankRef);
                     idempotencyService.completeInCurrentTx(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
                     return resp;
                 });
@@ -173,6 +179,13 @@ public class PaymentService {
                 idempotencyService.release(SCOPE_PAY, idempotencyKey);
             }
             if ("23505".equals(GlobalExceptionHandler.extractSqlState(ex))) {
+                String constraint = GlobalExceptionHandler.extractConstraintName(ex);
+                if (constraint != null && constraint.contains("provider_tx")) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "DUPLICATE_BANK_REFERENCE",
+                            "A payment with this bank reference already exists for this tenant.");
+                }
                 throw new ApiException(
                         HttpStatus.CONFLICT,
                         "PAYMENT_IN_FLIGHT",
@@ -188,13 +201,14 @@ public class PaymentService {
     }
 
     private PaymentResponse processManualPayment(
-            UUID tenantId, UUID reservationId, PaymentMethod method, BigDecimal amount) {
+            UUID tenantId, UUID reservationId, PaymentMethod method, BigDecimal amount, String bankReference) {
         ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
         Instant now = clock.instant();
         validatePaymentAllowed(res, amount, now);
 
+        String providerTxId = method.isBankChannel() ? bankReference : null;
         UUID intentId = UUID.randomUUID();
         PaymentIntentRow intent = intentRepo.insert(
                 intentId,
@@ -203,7 +217,7 @@ public class PaymentService {
                 PaymentKind.PAYMENT,
                 amount,
                 method,
-                null,
+                providerTxId,
                 PaymentStatus.SUCCEEDED,
                 now,
                 now);
@@ -215,7 +229,7 @@ public class PaymentService {
                 intent.kind(),
                 intent.method(),
                 intent.amountTry(),
-                null,
+                providerTxId,
                 PaymentStatus.SUCCEEDED,
                 nextStatus.name(),
                 now,
@@ -414,6 +428,7 @@ public class PaymentService {
                         tenantId,
                         "REVENUE_RECOGNITION",
                         revRefId,
+                        res.id(),
                         "Full stay revenue recognized for reservation " + res.id(),
                         List.of(
                                 PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, res.totalAmountTry()),
@@ -429,6 +444,7 @@ public class PaymentService {
                                 tenantId,
                                 "AGENCY_COMMISSION_ACCRUAL",
                                 revRefId,
+                                res.id(),
                                 "Agency commission accrued for reservation " + res.id(),
                                 List.of(
                                         PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
@@ -553,6 +569,7 @@ public class PaymentService {
                         now,
                         now,
                         original.id());
+                intentRepo.markReversed(original.id(), now);
 
                 // Reverse revenue recognition first if reservation was PAID_IN_FULL
                 if (res.status() == ReservationStatus.PAID_IN_FULL
@@ -561,6 +578,7 @@ public class PaymentService {
                             tenantId,
                             "REVENUE_REVERSAL",
                             reversalId,
+                            res.id(),
                             "Revenue reversed due to payment correction for reservation " + res.id(),
                             List.of(
                                     PostingLine.debit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry()),
@@ -575,6 +593,7 @@ public class PaymentService {
                                     tenantId,
                                     "AGENCY_COMMISSION_REVERSAL",
                                     reversalId,
+                                    res.id(),
                                     "Agency commission reversed due to payment correction for reservation " + res.id(),
                                     List.of(
                                             PostingLine.debit(LedgerAccountCode.AGENCY_PAYABLE, commission),
