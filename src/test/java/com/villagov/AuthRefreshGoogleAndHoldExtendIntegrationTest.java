@@ -17,12 +17,15 @@ import com.villagov.auth.GoogleJwksTokenVerifier;
 import com.villagov.auth.GoogleTokenVerifier.VerifiedGoogleUser;
 import com.villagov.auth.JwtService;
 import com.villagov.auth.TokenStateService;
+import com.villagov.business.BusinessDtos.BusinessResponse;
+import com.villagov.business.BusinessDtos.UpdateBusinessRequest;
 import com.villagov.business.BusinessService;
 import com.villagov.common.ApiException;
 import com.villagov.payment.PaymentDtos.PayReservationRequest;
 import com.villagov.payment.PaymentMethod;
 import com.villagov.property.PropertyDtos.CreatePropertyRequest;
 import com.villagov.property.PropertyDtos.PropertyResponse;
+import com.villagov.publicapi.PublicBookingController.PublicReservationView;
 import com.villagov.reservation.BookingChannel;
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
 import com.villagov.reservation.ReservationDtos.ExtendHoldRequest;
@@ -253,6 +256,15 @@ class AuthRefreshGoogleAndHoldExtendIntegrationTest extends AbstractIntegrationT
             GoogleLoginResponse linked = authService.googleLogin(new GoogleLoginRequest(linkToken, null, null));
             assertThat(linked.needsBusinessSetup()).isFalse();
             assertThat(linked.auth().user().id()).isEqualTo(existingReg.user().id());
+
+            // Different Google subject claiming the same already-linked email must be rejected (409 OAUTH_ACCOUNT_CONFLICT)
+            String conflictingSub = "sub-conflict-" + UUID.randomUUID();
+            String conflictingToken = signRs256(
+                    kp, kid, "https://accounts.google.com", clientId, conflictingSub, existingEmail, "Other", true, futureExp);
+            assertThatThrownBy(() -> authService.googleLogin(new GoogleLoginRequest(conflictingToken, null, null)))
+                    .isInstanceOf(ApiException.class)
+                    .extracting("code")
+                    .isEqualTo("OAUTH_ACCOUNT_CONFLICT");
         } finally {
             server.stop(0);
         }
@@ -314,6 +326,91 @@ class AuthRefreshGoogleAndHoldExtendIntegrationTest extends AbstractIntegrationT
                 hold.id());
         assertThat(onConfirmed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(onConfirmed.getBody()).contains("HOLD_EXTEND_NOT_ALLOWED");
+    }
+
+    @Test
+    void publicReservationView_hidesIbanAndReportsExpiredForOverdueHoldAndCancelled() {
+        String email = "iban-sec-" + UUID.randomUUID() + "@test.local";
+        HttpHeaders anon = new HttpHeaders();
+        anon.set("X-Test-Anonymous", "true");
+        AuthResponse reg = rest.postForEntity(
+                "/api/v1/auth/register",
+                new HttpEntity<>(new RegisterOperatorRequest(
+                        "IBAN Test Villa", "IBAN Op", email, "GucluSifre2026!", "+905551110099", "TR330006100519786457841326", "IBAN Test"), anon),
+                AuthResponse.class).getBody();
+        HttpHeaders auth = new HttpHeaders();
+        auth.setBearerAuth(reg.accessToken());
+
+        PropertyResponse prop = rest.postForEntity(
+                "/api/v1/properties",
+                new HttpEntity<>(new CreatePropertyRequest(
+                        "IBN-" + UUID.randomUUID().toString().substring(0, 6),
+                        "Villa IBAN",
+                        "Sapanca",
+                        4,
+                        new java.math.BigDecimal("5000.00"),
+                        new java.math.BigDecimal("0.30")), auth),
+                PropertyResponse.class).getBody();
+
+        LocalDate checkIn = LocalDate.now(ISTANBUL).plusDays(22);
+        HttpHeaders holdHeaders = new HttpHeaders();
+        holdHeaders.setBearerAuth(reg.accessToken());
+        holdHeaders.set("Idempotency-Key", "iban-hold-" + UUID.randomUUID());
+        ReservationResponse hold = rest.postForEntity(
+                "/api/v1/reservations/holds",
+                new HttpEntity<>(new CreateHoldRequest(
+                        prop.id(), "Misafir", "+905552223344", BookingChannel.WHATSAPP, checkIn, checkIn.plusDays(2), null, null, null), holdHeaders),
+                ReservationResponse.class).getBody();
+
+        // While hold is active, IBAN is visible
+        PublicReservationView activeView = rest.getForObject(
+                "/api/v1/public/reservations/{token}", PublicReservationView.class, hold.publicToken());
+        assertThat(activeView.status()).isEqualTo("HOLD");
+        assertThat(activeView.ibanInfo()).isEqualTo("TR330006100519786457841326");
+
+        // Make hold_expires_at overdue WITHOUT running sweeper -> status reports EXPIRED and IBAN is hidden
+        jdbc.sql("UPDATE reservations SET hold_expires_at = :past WHERE id = :id")
+                .param("past", Timestamp.from(Instant.now().minusSeconds(120)))
+                .param("id", hold.id())
+                .update();
+        PublicReservationView overdueView = rest.getForObject(
+                "/api/v1/public/reservations/{token}", PublicReservationView.class, hold.publicToken());
+        assertThat(overdueView.status()).isEqualTo("EXPIRED");
+        assertThat(overdueView.ibanInfo()).isNull();
+    }
+
+    @Test
+    void phoneLogin_matchesUpdatedBusinessWhatsappPhone() {
+        String email = "bizph-" + UUID.randomUUID() + "@test.local";
+        HttpHeaders anon = new HttpHeaders();
+        anon.set("X-Test-Anonymous", "true");
+        AuthResponse reg = rest.postForEntity(
+                "/api/v1/auth/register",
+                new HttpEntity<>(new RegisterOperatorRequest(
+                        "Biz Phone Villa", "Biz Op", email, "GucluSifre2026!", "+905321111111", null, null), anon),
+                AuthResponse.class).getBody();
+
+        HttpHeaders auth = new HttpHeaders();
+        auth.setBearerAuth(reg.accessToken());
+        BusinessResponse[] businesses = rest.exchange(
+                "/api/v1/businesses", org.springframework.http.HttpMethod.GET, new HttpEntity<>(null, auth), BusinessResponse[].class).getBody();
+        assertThat(businesses).isNotEmpty();
+
+        String newPhone = "+90544" + String.format("%07d", (int) (Math.abs(System.nanoTime()) % 9_000_000L));
+        ResponseEntity<BusinessResponse> updated = rest.exchange(
+                "/api/v1/businesses/{id}",
+                org.springframework.http.HttpMethod.PATCH,
+                new HttpEntity<>(new UpdateBusinessRequest(null, newPhone, null, null), auth),
+                BusinessResponse.class,
+                businesses[0].id());
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<AuthResponse> loginWithNewPhone = rest.postForEntity(
+                "/api/v1/auth/login",
+                new HttpEntity<>(new LoginRequest(newPhone, "GucluSifre2026!"), anon),
+                AuthResponse.class);
+        assertThat(loginWithNewPhone.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(loginWithNewPhone.getBody().user().id()).isEqualTo(reg.user().id());
     }
 
     private PropertyResponse createProperty(String code) {

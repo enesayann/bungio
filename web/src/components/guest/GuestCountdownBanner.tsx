@@ -7,6 +7,7 @@ import type { ReservationStatus } from "@/lib/types";
 interface GuestCountdownBannerProps {
   status: ReservationStatus;
   holdExpiresAt: string | null;
+  serverNowMs: number;
   onExpired?: () => void;
 }
 
@@ -24,9 +25,10 @@ function formatRemaining(msLeft: number): string {
 export function GuestCountdownBanner({
   status,
   holdExpiresAt,
+  serverNowMs,
   onExpired,
 }: GuestCountdownBannerProps) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(serverNowMs);
 
   useEffect(() => {
     if (status !== "HOLD" || !holdExpiresAt) return;

@@ -568,7 +568,7 @@ export function CalendarWorkspace() {
       <ManageEntitiesSheet
         open={manageOpen}
         businesses={businesses}
-        properties={properties}
+        properties={allProperties.length > 0 ? allProperties : properties}
         onClose={() => setManageOpen(false)}
         onSaved={async () => {
           await refresh();

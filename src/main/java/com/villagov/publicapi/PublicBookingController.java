@@ -16,6 +16,7 @@ import com.villagov.reservation.ReservationRepository;
 import com.villagov.reservation.ReservationRepository.ReservationWithTenant;
 import com.villagov.reservation.ReservationService;
 import com.villagov.reservation.ReservationService.HoldOutcome;
+import com.villagov.reservation.ReservationStatus;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -247,9 +248,18 @@ public class PublicBookingController {
 
     private PublicReservationView toPublicView(
             ReservationResponse res, PropertyResponse prop, BusinessResponse business) {
+        boolean overdueHold = res.status() == ReservationStatus.HOLD
+                && res.holdExpiresAt() != null
+                && !res.holdExpiresAt().isAfter(clock.instant());
+        String effectiveStatus = overdueHold ? ReservationStatus.EXPIRED.name() : res.status().name();
+        String safeIban = (overdueHold
+                || res.status() == ReservationStatus.EXPIRED
+                || res.status() == ReservationStatus.CANCELLED)
+                ? null
+                : business.ibanInfo();
         return new PublicReservationView(
                 res.publicToken(),
-                res.status().name(),
+                effectiveStatus,
                 prop.slug(),
                 prop.name(),
                 prop.district(),
@@ -262,7 +272,7 @@ public class PublicBookingController {
                 res.holdExpiresAt(),
                 business.name(),
                 business.whatsappPhone(),
-                business.ibanInfo(),
+                safeIban,
                 business.accountHolder(),
                 formatCancellationPolicy(res.cancelDepositRatio()));
     }

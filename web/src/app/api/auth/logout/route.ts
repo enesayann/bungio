@@ -5,6 +5,7 @@ import {
   clearSessionCookie,
   forwardedHeaders,
   getRefreshToken,
+  invalidateRefreshCache,
   verifySameOrigin,
 } from "@/lib/server-proxy";
 
@@ -17,6 +18,7 @@ export async function POST(request: NextRequest) {
   }
 
   const refreshToken = await getRefreshToken();
+  invalidateRefreshCache(refreshToken);
   if (refreshToken) {
     try {
       await fetch(backendUrl("/api/v1/auth/logout"), {

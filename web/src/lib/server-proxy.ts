@@ -144,6 +144,14 @@ function pruneRecentRefreshes(now: number): void {
   }
 }
 
+export function invalidateRefreshCache(rawRefresh: string | null | undefined): void {
+  if (!rawRefresh) {
+    return;
+  }
+  recentRefreshes.delete(rawRefresh);
+  inflightRefreshes.delete(rawRefresh);
+}
+
 /**
  * Deduplicates concurrent refresh calls using the same raw refresh token within a 3-second window
  * so parallel browser requests never trigger backend refresh-token replay revocation.

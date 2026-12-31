@@ -53,7 +53,7 @@ export function TodaySummaryStrip({ dashboard, onOpenPendingHolds }: TodaySummar
       {hasUnknown && (
         <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-[#EDE9FE] text-[#6D28D9] border border-[#C4B5FD] tabular-nums">
           <AlertCircle size={12} />
-          {dashboard.unknownBankPaymentsCount} Banka Onayı Bekliyor
+          {dashboard.unknownBankPaymentsCount} Bekleyen Ödeme
         </span>
       )}
     </div>

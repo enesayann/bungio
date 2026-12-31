@@ -13,13 +13,18 @@ import type { PublicReservationView } from "@/lib/types";
 
 interface GuestReservationViewProps {
   initialData: PublicReservationView;
+  serverNowMs: number;
 }
 
-export function GuestReservationView({ initialData }: GuestReservationViewProps) {
-  const [expiredLocally, setExpiredLocally] = useState(false);
+export function GuestReservationView({ initialData, serverNowMs }: GuestReservationViewProps) {
   const data = initialData;
+  const initiallyExpired =
+    data.status === "HOLD" &&
+    Boolean(data.holdExpiresAt) &&
+    new Date(data.holdExpiresAt!).getTime() <= serverNowMs;
+  const [expiredLocally, setExpiredLocally] = useState(initiallyExpired);
   const effectiveStatus = expiredLocally && data.status === "HOLD" ? "EXPIRED" : data.status;
-  const hideIban = effectiveStatus === "EXPIRED" || effectiveStatus === "CANCELLED";
+  const hideIban = effectiveStatus === "EXPIRED" || effectiveStatus === "CANCELLED" || !data.ibanInfo;
 
   const waHref = buildWaMeHref(
     data.businessWhatsappPhone,
@@ -52,6 +57,7 @@ export function GuestReservationView({ initialData }: GuestReservationViewProps)
         <GuestCountdownBanner
           status={effectiveStatus}
           holdExpiresAt={data.holdExpiresAt}
+          serverNowMs={serverNowMs}
           onExpired={() => setExpiredLocally(true)}
         />
 

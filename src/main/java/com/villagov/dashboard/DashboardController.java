@@ -56,7 +56,8 @@ public class DashboardController {
     @GetMapping("/today")
     public TodayDashboardResponse today() {
         UUID tenantId = TenantContext.requireTenantId();
-        LocalDate today = LocalDate.ofInstant(clock.instant(), businessZoneId);
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, businessZoneId);
 
         List<ReservationResponse> overlappingToday =
                 reservationRepository.search(tenantId, null, null, today.minusDays(1), today.plusDays(1), null, 300);
@@ -73,6 +74,7 @@ public class DashboardController {
 
         List<ReservationResponse> activeHolds =
                 reservationRepository.search(tenantId, null, ReservationStatus.HOLD, null, null, null, 100).stream()
+                        .filter(r -> r.holdExpiresAt() == null || r.holdExpiresAt().isAfter(now))
                         .sorted(Comparator.comparing(
                                 ReservationResponse::holdExpiresAt,
                                 Comparator.nullsLast(Comparator.naturalOrder())))

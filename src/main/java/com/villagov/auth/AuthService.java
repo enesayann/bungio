@@ -277,21 +277,38 @@ public class AuthService {
             return new GoogleLoginResponse(false, email, googleUser.fullName(), issueAuthSession(principal, now));
         }
 
-        // 2. Existing user matching verified Google email -> auto-link
+        // 2. Existing user matching verified Google email -> auto-link (reject conflicting Google subject)
         UserRow existingByEmail = findUserByEmail(email).orElse(null);
         if (existingByEmail != null) {
             requireActiveOperator(existingByEmail);
-            jdbc.sql("""
-                    INSERT INTO user_oauth_identities (id, user_id, provider, provider_subject, email, created_at)
-                    VALUES (:id, :userId, 'GOOGLE', :sub, :email, :now)
-                    ON CONFLICT (user_id, provider) DO NOTHING
+            String existingSub = jdbc.sql("""
+                    SELECT provider_subject
+                      FROM user_oauth_identities
+                     WHERE user_id = :userId
+                       AND provider = 'GOOGLE'
                     """)
-                    .param("id", UUID.randomUUID())
                     .param("userId", existingByEmail.id())
-                    .param("sub", googleUser.subject())
-                    .param("email", email)
-                    .param("now", Timestamp.from(now))
-                    .update();
+                    .query(String.class)
+                    .optional()
+                    .orElse(null);
+            if (existingSub != null && !existingSub.equals(googleUser.subject())) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "OAUTH_ACCOUNT_CONFLICT",
+                        "This account is already linked to a different Google identity.");
+            }
+            if (existingSub == null) {
+                jdbc.sql("""
+                        INSERT INTO user_oauth_identities (id, user_id, provider, provider_subject, email, created_at)
+                        VALUES (:id, :userId, 'GOOGLE', :sub, :email, :now)
+                        """)
+                        .param("id", UUID.randomUUID())
+                        .param("userId", existingByEmail.id())
+                        .param("sub", googleUser.subject())
+                        .param("email", email)
+                        .param("now", Timestamp.from(now))
+                        .update();
+            }
             AuthPrincipal principal = new AuthPrincipal(
                     existingByEmail.id(),
                     existingByEmail.tenantId(),
@@ -584,12 +601,16 @@ public class AuthService {
         }
         String last10 = digits.substring(digits.length() - 10);
         return jdbc.sql("""
-                SELECT u.id, u.tenant_id, u.email, u.password_hash, u.full_name, u.role, u.active, u.token_version
+                SELECT DISTINCT u.id, u.tenant_id, u.email, u.password_hash, u.full_name, u.role, u.active, u.token_version
                   FROM users u
                   JOIN tenants t ON t.id = u.tenant_id
+                  LEFT JOIN businesses b ON b.tenant_id = u.tenant_id
                  WHERE u.role = 'OPERATOR'
                    AND u.active = TRUE
-                   AND RIGHT(REGEXP_REPLACE(COALESCE(t.whatsapp_phone, ''), '[^0-9]', '', 'g'), 10) = :last10
+                   AND (
+                       RIGHT(REGEXP_REPLACE(COALESCE(t.whatsapp_phone, ''), '[^0-9]', '', 'g'), 10) = :last10
+                       OR RIGHT(REGEXP_REPLACE(COALESCE(b.whatsapp_phone, ''), '[^0-9]', '', 'g'), 10) = :last10
+                   )
                  LIMIT 20
                 """)
                 .param("last10", last10)

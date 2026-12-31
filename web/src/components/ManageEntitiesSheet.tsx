@@ -5,6 +5,7 @@ import { LogOut } from "lucide-react";
 import { BottomSheet } from "@/components/BottomSheet";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { formatTry } from "@/lib/format";
+import { formatTrPhoneInput } from "@/lib/whatsapp";
 import type { Business, Property } from "@/lib/types";
 
 interface ManageEntitiesSheetProps {
@@ -43,6 +44,7 @@ export function ManageEntitiesSheet({
   const [propDistrict, setPropDistrict] = useState("Sapanca");
   const [propGuests, setPropGuests] = useState("4");
   const [propRate, setPropRate] = useState("9500");
+  const [propActive, setPropActive] = useState(true);
 
   function loadBusiness(b: Business | null) {
     setError(null);
@@ -71,6 +73,7 @@ export function ManageEntitiesSheet({
       setPropDistrict("Sapanca");
       setPropGuests("4");
       setPropRate("9500");
+      setPropActive(true);
       return;
     }
     setEditPropId(p.id);
@@ -80,6 +83,7 @@ export function ManageEntitiesSheet({
     setPropDistrict(p.district);
     setPropGuests(String(p.maxGuests));
     setPropRate(String(p.nightlyRateTry));
+    setPropActive(p.active);
   }
 
   async function saveBusiness(e: React.FormEvent) {
@@ -125,6 +129,7 @@ export function ManageEntitiesSheet({
             district: propDistrict.trim(),
             maxGuests: Number(propGuests),
             nightlyRateTry: Number(propRate),
+            active: propActive,
           },
         });
         await onSaved("Bungalov / villa güncellendi.");
@@ -208,28 +213,28 @@ export function ManageEntitiesSheet({
               placeholder="İşletme adı"
               value={bizName}
               onChange={(e) => setBizName(e.target.value)}
-              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-sm"
+              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-[16px]"
             />
             <input
               type="tel"
               placeholder="WhatsApp telefonu"
               value={bizPhone}
-              onChange={(e) => setBizPhone(e.target.value)}
-              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-sm font-mono"
+              onChange={(e) => setBizPhone(formatTrPhoneInput(e.target.value))}
+              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-[16px] font-mono"
             />
             <input
               type="text"
               placeholder="IBAN"
               value={bizIban}
-              onChange={(e) => setBizIban(e.target.value)}
-              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-sm font-mono"
+              onChange={(e) => setBizIban(e.target.value.toUpperCase())}
+              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-[16px] font-mono"
             />
             <input
               type="text"
               placeholder="Hesap sahibi"
               value={bizHolder}
               onChange={(e) => setBizHolder(e.target.value)}
-              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-sm"
+              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-[16px]"
             />
             <button
               type="submit"
@@ -283,7 +288,7 @@ export function ManageEntitiesSheet({
               required
               value={propBizId || businesses[0]?.id || ""}
               onChange={(e) => setPropBizId(e.target.value)}
-              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] bg-white px-2.5 text-sm"
+              className="w-full min-h-[44px] rounded-md border border-[#d6d3d1] bg-white px-2.5 text-[16px]"
             >
               {businesses.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -301,7 +306,7 @@ export function ManageEntitiesSheet({
                   placeholder="Kod (BNG-3)"
                   value={propCode}
                   onChange={(e) => setPropCode(e.target.value)}
-                  className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-sm uppercase font-mono"
+                  className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-[16px] uppercase font-mono"
                 />
               )}
               <input
@@ -310,7 +315,7 @@ export function ManageEntitiesSheet({
                 placeholder="Bungalov adı"
                 value={propName}
                 onChange={(e) => setPropName(e.target.value)}
-                className={`${editPropId ? "col-span-3" : "col-span-2"} min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-sm`}
+                className={`${editPropId ? "col-span-3" : "col-span-2"} min-h-[44px] rounded-md border border-[#d6d3d1] px-3 text-[16px]`}
               />
             </div>
 
@@ -321,7 +326,7 @@ export function ManageEntitiesSheet({
                 placeholder="Bölge"
                 value={propDistrict}
                 onChange={(e) => setPropDistrict(e.target.value)}
-                className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-sm"
+                className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-[16px]"
               />
               <input
                 type="number"
@@ -331,7 +336,7 @@ export function ManageEntitiesSheet({
                 placeholder="Kişi"
                 value={propGuests}
                 onChange={(e) => setPropGuests(e.target.value)}
-                className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-sm font-mono tabular-nums"
+                className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-[16px] font-mono tabular-nums"
               />
               <input
                 type="number"
@@ -341,9 +346,21 @@ export function ManageEntitiesSheet({
                 placeholder="Gecelik ₺"
                 value={propRate}
                 onChange={(e) => setPropRate(e.target.value)}
-                className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-sm font-mono tabular-nums"
+                className="min-h-[44px] rounded-md border border-[#d6d3d1] px-2.5 text-[16px] font-mono tabular-nums"
               />
             </div>
+
+            {editPropId && (
+              <label className="flex items-center justify-between gap-2 rounded-md border border-[#e7e5e4] bg-[#fafaf9] px-3 py-2.5 text-xs font-semibold text-[#1c1917] cursor-pointer">
+                <span>Durum: {propActive ? "Aktif (takvimde rezerve edilebilir)" : "Pasif (yeni rezervasyona kapalı)"}</span>
+                <input
+                  type="checkbox"
+                  checked={propActive}
+                  onChange={(e) => setPropActive(e.target.checked)}
+                  className="w-4 h-4 accent-[#14532d]"
+                />
+              </label>
+            )}
 
             <button
               type="submit"
@@ -361,7 +378,14 @@ export function ManageEntitiesSheet({
                 className="flex items-center justify-between gap-2 rounded-md border border-[#e7e5e4] px-3 py-2 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-[#1c1917] truncate">{p.name}</div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-bold text-[#1c1917] truncate">{p.name}</span>
+                    {!p.active && (
+                      <span className="rounded-full bg-[#f5f5f4] border border-[#d6d3d1] px-2 py-0.5 text-[10px] font-semibold text-[#57534e] shrink-0">
+                        Pasif
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[#57534e] truncate">
                     {p.businessName} · {p.maxGuests} kişi ·{" "}
                     <span className="font-mono tabular-nums">{formatTry(p.nightlyRateTry)}</span>

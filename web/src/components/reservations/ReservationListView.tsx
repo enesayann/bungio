@@ -14,7 +14,7 @@ import { DepositPaymentDrawer } from "@/components/calendar/DepositPaymentDrawer
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { Property, Reservation } from "@/lib/types";
+import type { Business, Property, Reservation } from "@/lib/types";
 
 type StatusFilter = "ALL" | "HOLD" | "CONFIRMED" | "PAID_IN_FULL" | "INACTIVE";
 
@@ -32,6 +32,7 @@ export function ReservationListView() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [properties, setProperties] = useState<Property[]>([]);
+  const [businesses, setBusinesses] = useState<Business[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,12 +44,14 @@ export function ReservationListView() {
   } | null>(null);
 
   const loadData = useCallback(async () => {
-    const [resList, propList] = await Promise.all([
+    const [resList, propList, bizList] = await Promise.all([
       apiRequest<Reservation[]>("/api/proxy/reservations?limit=200"),
       apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
+      apiRequest<Business[]>("/api/proxy/businesses"),
     ]);
     setReservations(resList);
     setProperties(propList);
+    setBusinesses(bizList);
     setError(null);
   }, []);
 
@@ -57,11 +60,13 @@ export function ReservationListView() {
     Promise.all([
       apiRequest<Reservation[]>("/api/proxy/reservations?limit=200"),
       apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
+      apiRequest<Business[]>("/api/proxy/businesses"),
     ])
-      .then(([resList, propList]) => {
+      .then(([resList, propList, bizList]) => {
         if (!active) return;
         setReservations(resList);
         setProperties(propList);
+        setBusinesses(bizList);
         setError(null);
       })
       .catch((err) => {
@@ -247,8 +252,9 @@ export function ReservationListView() {
           onOpenChange={(open) => {
             if (!open) setQuickHoldOpen(null);
           }}
-          properties={properties}
-          initialProperty={properties[0] ?? null}
+          properties={properties.filter((p) => p.active)}
+          businesses={businesses}
+          initialProperty={properties.find((p) => p.active) ?? null}
           initialCheckIn={todayIstanbul()}
           initialCheckOut={addDays(todayIstanbul(), 2)}
           onCreated={refresh}
@@ -264,6 +270,7 @@ export function ReservationListView() {
           }}
           reservation={detailCtx.reservation}
           property={detailCtx.property}
+          businesses={businesses}
           onChanged={refresh}
         />
       )}

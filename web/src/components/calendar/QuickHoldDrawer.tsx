@@ -23,6 +23,7 @@ import {
   diffDays,
   formatIstanbulTime,
   formatTrRange,
+  todayIstanbul,
   ymdToDate,
 } from "@/lib/dates";
 import { saveExpectedDeposit } from "@/lib/deposit-cache";
@@ -532,6 +533,7 @@ export function QuickHoldDrawer({
                     mode="range"
                     locale={tr}
                     weekStartsOn={1}
+                    disabled={{ before: ymdToDate(todayIstanbul()) }}
                     selected={
                       pendingFrom
                         ? { from: ymdToDate(pendingFrom), to: undefined }

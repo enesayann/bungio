@@ -42,5 +42,7 @@ export default async function PublicReservationPage(context: {
     );
   }
 
-  return <GuestReservationView initialData={data} />;
+  // eslint-disable-next-line react-hooks/purity -- Server Component timestamp passed explicitly to avoid hydration mismatch
+  const serverNowMs = Date.now();
+  return <GuestReservationView initialData={data} serverNowMs={serverNowMs} />;
 }
