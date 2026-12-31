@@ -35,6 +35,7 @@ const ERROR_MAP: Record<string, string> = {
   INVALID_HOUSEKEEPING_STATUS: "Geçersiz temizlik durumu.",
   ICAL_URL_NOT_ALLOWED: "Geçerli bir HTTPS iCal bağlantısı girin (yerel ağ adresleri engellenir).",
   ICAL_SYNC_FAILED: "Dış takvim bağlantısı okunamadı. Linki kontrol edin.",
+  ICAL_INVALID_PAYLOAD: "Bağlantı geçerli bir iCal (.ics) takvim dosyası döndürmedi; mevcut blokajlar korundu.",
   ICAL_FEED_NOT_FOUND: "Takvim bağlantısı bulunamadı.",
   BLOCK_NOT_FOUND: "Blokaj kaydı bulunamadı.",
   INVALID_EXPENSE: "Geçerli bir gider kategorisi ve tutarı girin.",

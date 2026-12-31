@@ -8,12 +8,15 @@ import com.villagov.ical.IcalDtos.IcalFeedResponse;
 import com.villagov.ical.IcalDtos.IcalSyncResultResponse;
 import com.villagov.ical.IcalParser.ExportEvent;
 import com.villagov.ical.IcalParser.ParsedEvent;
+import com.villagov.outbox.OutboxService;
 import com.villagov.property.AvailabilityCacheService;
 import com.villagov.property.PropertyDtos.PropertyResponse;
 import com.villagov.property.PropertyRepository;
 import com.villagov.property.PropertyRepository.PropertyWithTenant;
 import com.villagov.reservation.ReservationRepository;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -29,6 +32,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,6 +55,7 @@ public class IcalSyncService {
     private final BlockRepository blockRepository;
     private final ReservationRepository reservationRepository;
     private final AvailabilityCacheService availabilityCache;
+    private final OutboxService outboxService;
     private final TransactionTemplate txTemplate;
     private final Clock clock;
     private final ZoneId businessZoneId;
@@ -64,6 +69,7 @@ public class IcalSyncService {
             BlockRepository blockRepository,
             ReservationRepository reservationRepository,
             AvailabilityCacheService availabilityCache,
+            OutboxService outboxService,
             TransactionTemplate txTemplate,
             Clock clock,
             ZoneId businessZoneId,
@@ -74,6 +80,7 @@ public class IcalSyncService {
         this.blockRepository = blockRepository;
         this.reservationRepository = reservationRepository;
         this.availabilityCache = availabilityCache;
+        this.outboxService = outboxService;
         this.txTemplate = txTemplate;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
@@ -128,7 +135,8 @@ public class IcalSyncService {
         UUID tenantId = TenantContext.requireTenantId();
         requireProperty(tenantId, propertyId);
         return jdbc.sql("""
-                SELECT id, property_id, name, feed_url, last_synced_at, last_status, last_error, imported_count, created_at
+                SELECT id, property_id, name, feed_url, last_synced_at, last_status, last_error,
+                       imported_count, skipped_conflicts, created_at
                   FROM property_ical_feeds
                  WHERE tenant_id = :tid AND property_id = :pid
                  ORDER BY created_at DESC
@@ -160,7 +168,7 @@ public class IcalSyncService {
                 .param("url", validated.toString())
                 .param("now", Timestamp.from(now))
                 .update();
-        return new IcalFeedResponse(id, propertyId, name, validated.toString(), null, "PENDING", null, 0, now);
+        return new IcalFeedResponse(id, propertyId, name, validated.toString(), null, "PENDING", null, 0, 0, now);
     }
 
     public void deleteFeed(UUID propertyId, UUID feedId) {
@@ -210,7 +218,8 @@ public class IcalSyncService {
 
     private IcalSyncResultResponse syncFeedInternal(UUID tenantId, UUID propertyId, UUID feedId) {
         IcalFeedResponse feed = jdbc.sql("""
-                SELECT id, property_id, name, feed_url, last_synced_at, last_status, last_error, imported_count, created_at
+                SELECT id, property_id, name, feed_url, last_synced_at, last_status, last_error,
+                       imported_count, skipped_conflicts, created_at
                   FROM property_ical_feeds
                  WHERE id = :fid AND property_id = :pid AND tenant_id = :tid
                 """)
@@ -233,14 +242,14 @@ public class IcalSyncService {
                     .header("Accept", "text/calendar, text/plain;q=0.9, */*;q=0.5")
                     .GET()
                     .build();
-            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new IOException("HTTP " + response.statusCode());
+                try (InputStream ignored = response.body()) {
+                    throw new IOException("HTTP " + response.statusCode());
+                }
             }
-            if (response.body().length > MAX_ICS_BYTES) {
-                throw new IOException("iCal payload exceeds 2 MB limit");
-            }
-            icsBody = new String(response.body(), StandardCharsets.UTF_8);
+            byte[] payloadBytes = readBounded(response.body(), MAX_ICS_BYTES);
+            icsBody = new String(payloadBytes, StandardCharsets.UTF_8);
         } catch (ApiException ex) {
             recordFeedError(feedId, tenantId, ex.getMessage(), now);
             throw ex;
@@ -250,7 +259,17 @@ public class IcalSyncService {
                     HttpStatus.BAD_GATEWAY, "ICAL_SYNC_FAILED", "Could not fetch external iCal feed.");
         }
 
-        List<ParsedEvent> parsed = IcalParser.parseEvents(icsBody);
+        List<ParsedEvent> parsed;
+        try {
+            parsed = IcalParser.parseEvents(icsBody);
+        } catch (IllegalArgumentException ex) {
+            recordFeedError(feedId, tenantId, ex.getMessage(), now);
+            throw new ApiException(
+                    HttpStatus.BAD_GATEWAY,
+                    "ICAL_INVALID_PAYLOAD",
+                    "External iCal feed did not return a valid VCALENDAR document.");
+        }
+
         int[] counts = txTemplate.execute(status -> {
             reservationRepository.lockPropertyForBooking(propertyId);
             blockRepository.deleteByFeedId(tenantId, feedId);
@@ -297,20 +316,42 @@ public class IcalSyncService {
                        SET last_synced_at = :now,
                            last_status = 'OK',
                            last_error = NULL,
-                           imported_count = :imported
+                           imported_count = :imported,
+                           skipped_conflicts = :skipped
                      WHERE id = :fid AND tenant_id = :tid
                     """)
                     .param("now", Timestamp.from(now))
                     .param("imported", imported)
+                    .param("skipped", skipped)
                     .param("fid", feedId)
                     .param("tid", tenantId)
                     .update();
+
+            if (skipped > 0) {
+                log.warn(
+                        "iCal sync detected {} overlapping conflict(s) for property {} feed {}",
+                        skipped,
+                        propertyId,
+                        feedId);
+                outboxService.enqueueForTenant(
+                        tenantId,
+                        "PROPERTY",
+                        propertyId,
+                        "ICAL_SYNC_CONFLICT_DETECTED",
+                        Map.of(
+                                "propertyId", propertyId.toString(),
+                                "feedId", feedId.toString(),
+                                "feedName", feed.name(),
+                                "skippedConflicts", skipped,
+                                "importedCount", imported));
+            }
             return new int[] {imported, skipped};
         });
 
         availabilityCache.evictProperty(propertyId);
         IcalFeedResponse refreshed = jdbc.sql("""
-                SELECT id, property_id, name, feed_url, last_synced_at, last_status, last_error, imported_count, created_at
+                SELECT id, property_id, name, feed_url, last_synced_at, last_status, last_error,
+                       imported_count, skipped_conflicts, created_at
                   FROM property_ical_feeds
                  WHERE id = :fid AND tenant_id = :tid
                 """)
@@ -398,6 +439,22 @@ public class IcalSyncService {
                         HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found: " + propertyId));
     }
 
+    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        try (InputStream stream = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = stream.read(buf)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("iCal payload exceeds 2 MB limit");
+                }
+                out.write(buf, 0, read);
+            }
+            return out.toByteArray();
+        }
+    }
+
     private IcalFeedResponse mapFeed(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
         Timestamp synced = rs.getTimestamp("last_synced_at");
         return new IcalFeedResponse(
@@ -409,6 +466,7 @@ public class IcalSyncService {
                 rs.getString("last_status"),
                 rs.getString("last_error"),
                 rs.getInt("imported_count"),
+                rs.getInt("skipped_conflicts"),
                 rs.getTimestamp("created_at").toInstant());
     }
 }

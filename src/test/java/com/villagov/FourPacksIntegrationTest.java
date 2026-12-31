@@ -16,6 +16,7 @@ import com.villagov.ical.IcalDtos.IcalFeedResponse;
 import com.villagov.ical.IcalDtos.IcalSyncResultResponse;
 import com.villagov.ical.IcalSyncService;
 import com.villagov.ledger.LedgerDtos.TrialBalanceResponse;
+import com.villagov.outbox.OutboxService;
 import com.villagov.payment.PaymentDtos.PayReservationRequest;
 import com.villagov.payment.PaymentDtos.PaymentResponse;
 import com.villagov.payment.PaymentDtos.ReversePaymentRequest;
@@ -78,6 +79,9 @@ class FourPacksIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     private AvailabilityCacheService availabilityCache;
+
+    @Autowired
+    private OutboxService outboxService;
 
     @Autowired
     private TransactionTemplate txTemplate;
@@ -363,7 +367,7 @@ class FourPacksIntegrationTest extends AbstractIntegrationTest {
         // 3. SSRF guard when allowLocalUrls=false blocks metadata/private/CGNAT/IPv6 URLs
         IcalSyncService strictService = new IcalSyncService(
                 jdbc, propertyRepository, blockRepository, reservationRepository, availabilityCache,
-                txTemplate, Clock.systemUTC(), ISTANBUL, false, false);
+                outboxService, txTemplate, Clock.systemUTC(), ISTANBUL, false, false);
         for (String blockedUrl : List.of(
                 "http://169.254.169.254/latest/meta-data/",
                 "https://127.0.0.1/cal.ics",

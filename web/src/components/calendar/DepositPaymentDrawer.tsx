@@ -42,6 +42,7 @@ import type {
   MoveTargetOption,
   PaymentMethod,
   PaymentResponse,
+  PriceQuote,
   Property,
   Reservation,
   ReservationDetail,
@@ -97,6 +98,7 @@ export function DepositPaymentDrawer({
 
   const [amountInput, setAmountInput] = useState("");
   const [method, setMethod] = useState<PaymentMethod>("IBAN");
+  const [bankRef, setBankRef] = useState("");
   const [lastPaidAmount, setLastPaidAmount] = useState<number | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [confirmRelease, setConfirmRelease] = useState(false);
@@ -235,6 +237,7 @@ export function DepositPaymentDrawer({
     const payload = {
       method,
       amountTry: Number(parsed.toFixed(2)),
+      bankReference: method !== "CASH" && bankRef.trim() ? bankRef.trim() : null,
     };
     setBusy(true);
     try {
@@ -247,6 +250,7 @@ export function DepositPaymentDrawer({
       if (resp.status === "SUCCEEDED") {
         clearExpectedDeposit(current.id);
         setLastPaidAmount(payload.amountTry);
+        setBankRef("");
       } else {
         setLastPaidAmount(null);
       }
@@ -343,9 +347,22 @@ export function DepositPaymentDrawer({
       return;
     }
     if (clicked > reschedPendingFrom) {
-      setReschedIn(reschedPendingFrom);
-      setReschedOut(clicked);
+      const nextIn = reschedPendingFrom;
+      const nextOut = clicked;
+      setReschedIn(nextIn);
+      setReschedOut(nextOut);
       setReschedPendingFrom(null);
+      const propId = property?.id ?? current?.propertyId;
+      if (propId) {
+        const qs = new URLSearchParams({ checkIn: nextIn, checkOut: nextOut });
+        apiRequest<PriceQuote>(`/api/proxy/properties/${propId}/quote?${qs}`)
+          .then((q) => {
+            const minPaid = current?.paidAmountTry ?? 0;
+            const suggested = Math.max(minPaid, q.totalAmountTry);
+            setReschedTotal(String(Number(suggested.toFixed(2))));
+          })
+          .catch(() => {});
+      }
     } else {
       setReschedPendingFrom(clicked);
     }
@@ -931,6 +948,23 @@ export function DepositPaymentDrawer({
                   })}
                 </div>
               </div>
+
+              {method !== "CASH" && (
+                <div>
+                  <label htmlFor="dp-bank-ref" className="block text-xs font-semibold text-[#57534E] mb-1">
+                    Dekont / Banka Referansı (opsiyonel)
+                  </label>
+                  <Input
+                    id="dp-bank-ref"
+                    type="text"
+                    maxLength={128}
+                    value={bankRef}
+                    onChange={(e) => setBankRef(e.target.value)}
+                    placeholder="Örn: EFT-20261231-01"
+                    className="font-mono"
+                  />
+                </div>
+              )}
             </form>
           )}
 

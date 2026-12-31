@@ -747,12 +747,19 @@ export function ManageEntitiesSheet({
                                 </button>
                               </div>
                             </div>
-                            <div className="text-[10px] text-[#57534e]">
-                              {f.lastStatus === "ERROR"
-                                ? `Hata: ${f.lastError || "Erişilemedi"}`
-                                : f.lastStatus === "OK"
-                                  ? `${f.importedCount} tarih içe aktarıldı`
-                                  : "Henüz senkronlanmadı"}
+                            <div className="text-[10px] text-[#57534e] space-y-0.5">
+                              <div>
+                                {f.lastStatus === "ERROR"
+                                  ? `Hata: ${f.lastError || "Erişilemedi"}`
+                                  : f.lastStatus === "OK"
+                                    ? `${f.importedCount} tarih içe aktarıldı`
+                                    : "Henüz senkronlanmadı"}
+                              </div>
+                              {(f.skippedConflicts ?? 0) > 0 && (
+                                <div className="text-[#92400e] font-semibold">
+                                  Uyarı: {f.skippedConflicts} tarih mevcut rezervasyonla çakıştığı için atlandı.
+                                </div>
+                              )}
                             </div>
                           </li>
                         ))}

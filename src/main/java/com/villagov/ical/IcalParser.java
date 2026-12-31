@@ -25,9 +25,24 @@ public final class IcalParser {
 
     public static List<ParsedEvent> parseEvents(String icsBody) {
         if (icsBody == null || icsBody.isBlank()) {
-            return List.of();
+            throw new IllegalArgumentException("Invalid iCalendar payload: empty body.");
         }
         List<String> lines = unfoldLines(icsBody);
+        int beginIdx = -1;
+        int endIdx = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i).trim();
+            if (beginIdx < 0 && "BEGIN:VCALENDAR".equalsIgnoreCase(line)) {
+                beginIdx = i;
+            } else if (beginIdx >= 0 && "END:VCALENDAR".equalsIgnoreCase(line)) {
+                endIdx = i;
+                break;
+            }
+        }
+        if (beginIdx < 0 || endIdx <= beginIdx) {
+            throw new IllegalArgumentException(
+                    "Invalid iCalendar payload: missing BEGIN:VCALENDAR / END:VCALENDAR envelope.");
+        }
         List<ParsedEvent> events = new ArrayList<>();
 
         boolean inEvent = false;
@@ -37,7 +52,8 @@ public final class IcalParser {
         String summary = null;
         boolean cancelled = false;
 
-        for (String line : lines) {
+        for (int i = beginIdx + 1; i < endIdx; i++) {
+            String line = lines.get(i);
             if ("BEGIN:VEVENT".equalsIgnoreCase(line)) {
                 inEvent = true;
                 uid = null;

@@ -97,6 +97,7 @@ export interface IcalFeed {
   lastStatus: "PENDING" | "OK" | "ERROR";
   lastError: string | null;
   importedCount: number;
+  skippedConflicts?: number;
   createdAt: string;
 }
 
