@@ -59,13 +59,14 @@ export function VacancyFinderDrawer({
   const [fetchedKey, setFetchedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-  const activeKey = `${businessId ?? ""}|${checkIn}|${checkOut}`;
+  const activeKey = `${businessId ?? ""}|${checkIn}|${checkOut}|${reloadNonce}`;
 
   useEffect(() => {
     if (!open || checkOut <= checkIn) return;
     let active = true;
-    const reqKey = `${businessId ?? ""}|${checkIn}|${checkOut}`;
+    const reqKey = `${businessId ?? ""}|${checkIn}|${checkOut}|${reloadNonce}`;
     const qs = new URLSearchParams({ checkIn, checkOut });
     if (businessId) qs.set("businessId", businessId);
 
@@ -90,7 +91,7 @@ export function VacancyFinderDrawer({
     return () => {
       active = false;
     };
-  }, [businessId, checkIn, checkOut, open]);
+  }, [businessId, checkIn, checkOut, open, reloadNonce]);
 
   const isStale = loading || fetchedKey !== activeKey;
   const nights = Math.max(1, diffDays(checkIn, checkOut));
@@ -102,6 +103,14 @@ export function VacancyFinderDrawer({
     setPendingFrom(null);
     setShowPicker(false);
     const range = next === "this" ? thisWeekend : next === "next" ? nextWeekend : tomorrow;
+    if (range.checkIn === checkIn && range.checkOut === checkOut) {
+      if (error) {
+        setError(null);
+        setLoading(true);
+        setReloadNonce((n) => n + 1);
+      }
+      return;
+    }
     setCheckIn(range.checkIn);
     setCheckOut(range.checkOut);
     setData(null);
@@ -118,13 +127,22 @@ export function VacancyFinderDrawer({
       return;
     }
     if (clicked > pendingFrom) {
+      const sameRange = pendingFrom === checkIn && clicked === checkOut;
+      setPendingFrom(null);
+      setShowPicker(false);
+      if (sameRange) {
+        if (error) {
+          setError(null);
+          setLoading(true);
+          setReloadNonce((n) => n + 1);
+        }
+        return;
+      }
       setCheckIn(pendingFrom);
       setCheckOut(clicked);
-      setPendingFrom(null);
       setData(null);
       setError(null);
       setLoading(true);
-      setShowPicker(false);
     } else {
       setPendingFrom(clicked);
     }

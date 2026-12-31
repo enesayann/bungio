@@ -188,7 +188,7 @@ class V4ToV5MigrationIntegrationTest {
             public void evictProperty(UUID propertyId) {}
         };
         CancelService cancelService = new CancelService(
-                resRepo, intentRepo, ledger, outbox, idem, noOpCache, tx, clock, ISTANBUL);
+                resRepo, intentRepo, ledger, outbox, idem, noOpCache, tx, clock, ISTANBUL, false);
 
         AuthPrincipal principal = new AuthPrincipal(
                 UUID.randomUUID(), tenantId, "mig@test.local", "Migration Op", UserRole.OPERATOR, 1);

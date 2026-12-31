@@ -220,16 +220,22 @@ export function MobileDailyView({
                       <span className="text-sm font-bold text-[#1C1917] truncate">
                         {prop.name}
                       </span>
-                      <Badge className="bg-[#DCFCE7] text-[#14532D] border border-[#86EFAC]">
-                        Boş
-                      </Badge>
+                      {prop.active ? (
+                        <Badge className="bg-[#DCFCE7] text-[#14532D] border border-[#86EFAC]">
+                          Boş
+                        </Badge>
+                      ) : (
+                        <Badge className="bg-[#F5F5F4] text-[#57534E] border border-[#D6D3D1]">
+                          Pasif
+                        </Badge>
+                      )}
                     </div>
                     <div className="text-xs text-[#57534E] tabular-nums">
                       {prop.maxGuests} kişilik · {formatTry(prop.nightlyRateTry)} / gece
                     </div>
                   </div>
 
-                  {!isPastDay && (
+                  {!isPastDay && prop.active && (
                     <button
                       type="button"
                       onClick={() => onOpenQuickHold(prop, selectedDate, suggestedCheckOut)}

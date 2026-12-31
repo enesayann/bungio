@@ -5,22 +5,28 @@ import com.villagov.auth.JwtService;
 import com.villagov.auth.UserRole;
 import com.villagov.outbox.WebhookSimulatorClient;
 import com.villagov.payment.MockBankGateway;
+import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRequest;
+import org.springframework.http.client.ClientHttpRequestExecution;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@TestPropertySource(properties = "villagov.payment.bank-gateway-enabled=true")
 @Testcontainers
 public abstract class AbstractIntegrationTest {
 
@@ -29,7 +35,27 @@ public abstract class AbstractIntegrationTest {
     public static final UUID DEFAULT_TEST_OPERATOR_ID =
             UUID.fromString("00000000-0000-0000-0000-000000000002");
 
-    private static final AtomicBoolean INTERCEPTOR_INSTALLED = new AtomicBoolean(false);
+    private final class TestAuthInterceptor implements ClientHttpRequestInterceptor {
+        @Override
+        public ClientHttpResponse intercept(
+                HttpRequest request, byte[] body, ClientHttpRequestExecution execution) throws IOException {
+            List<String> anon = request.getHeaders().remove("X-Test-Anonymous");
+            if ((anon == null || anon.isEmpty())
+                    && !request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
+                String token = jwtService
+                        .issue(new AuthPrincipal(
+                                DEFAULT_TEST_OPERATOR_ID,
+                                DEFAULT_TEST_TENANT_ID,
+                                "default-operator@villagov.test",
+                                "Test Operator",
+                                UserRole.OPERATOR,
+                                1))
+                        .token();
+                request.getHeaders().setBearerAuth(token);
+            }
+            return execution.execute(request, body);
+        }
+    }
 
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
             .withDatabaseName("villagov_test")
@@ -86,25 +112,9 @@ public abstract class AbstractIntegrationTest {
                 .param("tid", DEFAULT_TEST_TENANT_ID)
                 .update();
 
-        if (INTERCEPTOR_INSTALLED.compareAndSet(false, true)) {
-            var interceptors = new java.util.ArrayList<>(rest.getRestTemplate().getInterceptors());
-            interceptors.add((request, body, execution) -> {
-                List<String> anon = request.getHeaders().remove("X-Test-Anonymous");
-                if ((anon == null || anon.isEmpty())
-                        && !request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
-                    String token = jwtService
-                            .issue(new AuthPrincipal(
-                                    DEFAULT_TEST_OPERATOR_ID,
-                                    DEFAULT_TEST_TENANT_ID,
-                                    "default-operator@villagov.test",
-                                    "Test Operator",
-                                    UserRole.OPERATOR,
-                                    1))
-                            .token();
-                    request.getHeaders().setBearerAuth(token);
-                }
-                return execution.execute(request, body);
-            });
+        var interceptors = new java.util.ArrayList<>(rest.getRestTemplate().getInterceptors());
+        if (interceptors.stream().noneMatch(TestAuthInterceptor.class::isInstance)) {
+            interceptors.add(new TestAuthInterceptor());
             rest.getRestTemplate().setInterceptors(interceptors);
         }
     }

@@ -508,7 +508,7 @@ export function CalendarWorkspace() {
           onOpenChange={(open) => {
             if (!open) setQuickHoldCtx(null);
           }}
-          properties={properties}
+          properties={properties.filter((p) => p.active)}
           businesses={businesses}
           initialProperty={quickHoldCtx.property}
           initialCheckIn={quickHoldCtx.checkIn}

@@ -138,7 +138,7 @@ export function TapeChartGrid({
                     {prop.name}
                   </div>
                   <div className="text-[10px] text-[#57534E] tabular-nums truncate mt-0.5">
-                    {prop.maxGuests} kişi
+                    {prop.active ? `${prop.maxGuests} kişi` : `Pasif · ${prop.maxGuests} kişi`}
                   </div>
                 </div>
 
@@ -153,18 +153,19 @@ export function TapeChartGrid({
                   {days.map((day) => {
                     const isTd = day === today;
                     const isPast = day < today;
+                    const isDisabled = isPast || !prop.active;
                     const wk = isWeekend(day);
                     return (
                       <button
                         key={`${prop.id}-${day}`}
                         type="button"
-                        disabled={isPast}
+                        disabled={isDisabled}
                         onClick={() => onTapEmptyCell(prop, day)}
-                        aria-label={`${prop.name} ${day} ${isPast ? "geçmiş" : "boş"}`}
+                        aria-label={`${prop.name} ${day} ${!prop.active ? "pasif" : isPast ? "geçmiş" : "boş"}`}
                         className={cn(
                           "h-full border-r border-[#F0EEEB] transition-colors focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#14532D]",
-                          isPast
-                            ? "bg-[#F5F5F4]/60 cursor-default"
+                          isDisabled
+                            ? "bg-[#F5F5F4]/80 cursor-default"
                             : isTd
                               ? "bg-[#F0FDF4] hover:bg-[#DCFCE7]/50 cursor-pointer"
                               : wk

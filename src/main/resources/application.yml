@@ -47,6 +47,7 @@ villagov:
   cors:
     allowed-origins: ${VILLAGOV_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
   payment:
+    bank-gateway-enabled: ${VILLAGOV_BANK_GATEWAY_ENABLED:false}
     stale-pending-seconds: ${VILLAGOV_STALE_PENDING_SECONDS:60}
   public-booking:
     max-advance-days: ${VILLAGOV_PUBLIC_MAX_ADVANCE_DAYS:365}

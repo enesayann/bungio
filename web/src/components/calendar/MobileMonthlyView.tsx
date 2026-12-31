@@ -59,18 +59,20 @@ export function MobileMonthlyView({
   const monthStart = monthStartYmd(year, month);
   const monthEnd = monthEndExclusiveYmd(year, month);
 
-  const propReservations = activeProp
+  const gridReservations = activeProp
     ? reservations
         .filter(
           (r) =>
             r.propertyId === activeProp.id &&
             r.status !== "CANCELLED" &&
             r.status !== "EXPIRED" &&
-            r.checkOut > monthStart &&
+            r.checkOut >= monthStart &&
             r.checkIn < monthEnd
         )
         .sort((a, b) => a.checkIn.localeCompare(b.checkIn))
     : [];
+
+  const monthStays = gridReservations.filter((r) => r.checkOut > monthStart);
 
   return (
     <div className="space-y-3">
@@ -91,7 +93,7 @@ export function MobileMonthlyView({
                   : "bg-white border-[#D6D3D1] text-[#1C1917]"
               )}
             >
-              {p.name}
+              {p.active ? p.name : `${p.name} (Pasif)`}
             </button>
           );
         })}
@@ -142,11 +144,12 @@ export function MobileMonthlyView({
               }
 
               const staying =
-                propReservations.find((r) => r.checkIn <= day && day < r.checkOut) ?? null;
-              const departing = propReservations.find((r) => r.checkOut === day) ?? null;
+                gridReservations.find((r) => r.checkIn <= day && day < r.checkOut) ?? null;
+              const departing = gridReservations.find((r) => r.checkOut === day) ?? null;
               const dayNum = Number(day.split("-")[2]);
               const isTd = day === today;
               const isCheckoutOnly = Boolean(departing && !staying);
+              const isBookable = activeProp.active && day >= today;
 
               return (
                 <button
@@ -155,14 +158,23 @@ export function MobileMonthlyView({
                   onClick={() => {
                     if (staying) {
                       onOpenReservation(staying, activeProp);
-                    } else if (day >= today) {
+                    } else if (isCheckoutOnly && departing && !isBookable) {
+                      onOpenReservation(departing, activeProp);
+                    } else if (isBookable) {
                       onOpenQuickHold(activeProp, day);
                     }
                   }}
-                  aria-label={`${activeProp.name} ${day}`}
+                  disabled={!staying && !isBookable && !isCheckoutOnly}
+                  aria-label={`${activeProp.name} ${day}${activeProp.active ? "" : " pasif"}`}
                   className={cn(
-                    "relative h-[52px] border-b border-r border-[#E7E5E4] p-1 flex flex-col items-center justify-between text-center overflow-hidden cursor-pointer focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#14532D]",
-                    staying ? DAY_BG[staying.status] : "bg-white text-[#1C1917]",
+                    "relative h-[52px] border-b border-r border-[#E7E5E4] p-1 flex flex-col items-center justify-between text-center overflow-hidden focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#14532D]",
+                    staying
+                      ? cn(DAY_BG[staying.status], "cursor-pointer")
+                      : !activeProp.active
+                        ? "bg-[#F5F5F4] text-[#78716C] cursor-default"
+                        : day < today
+                          ? "bg-[#FAFAF9] text-[#78716C] cursor-default"
+                          : "bg-white text-[#1C1917] cursor-pointer",
                     isTd && "ring-2 ring-inset ring-[#14532D]"
                   )}
                 >
@@ -224,16 +236,16 @@ export function MobileMonthlyView({
       {activeProp && (
         <section className="space-y-2">
           <h3 className="text-xs font-bold text-[#57534E] uppercase tracking-wide px-1">
-            Bu aydaki rezervasyonlar ({propReservations.length})
+            Bu aydaki rezervasyonlar ({monthStays.length})
           </h3>
 
-          {propReservations.length === 0 ? (
+          {monthStays.length === 0 ? (
             <div className="bg-white border border-[#E7E5E4] rounded-2xl px-4 py-6 text-center text-xs text-[#57534E]">
               Bu ayda kayıtlı rezervasyon yok. Boş bir güne dokunup hemen rezervasyon açabilirsiniz.
             </div>
           ) : (
             <ul className="space-y-2">
-              {propReservations.map((res) => {
+              {monthStays.map((res) => {
                 const style = RESERVATION_STATUS_STYLES[res.status];
                 const nights = Math.max(1, diffDays(res.checkIn, res.checkOut));
                 return (

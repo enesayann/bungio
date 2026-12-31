@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -44,6 +45,7 @@ public class PaymentService {
     private final AvailabilityCacheService availabilityCache;
     private final TransactionTemplate txTemplate;
     private final Clock clock;
+    private final boolean bankGatewayEnabled;
 
     public PaymentService(
             ReservationRepository reservationRepo,
@@ -54,7 +56,8 @@ public class PaymentService {
             MockBankGateway mockBankGateway,
             AvailabilityCacheService availabilityCache,
             TransactionTemplate txTemplate,
-            Clock clock) {
+            Clock clock,
+            @Value("${villagov.payment.bank-gateway-enabled:false}") boolean bankGatewayEnabled) {
         this.reservationRepo = reservationRepo;
         this.intentRepo = intentRepo;
         this.ledgerService = ledgerService;
@@ -64,6 +67,7 @@ public class PaymentService {
         this.availabilityCache = availabilityCache;
         this.txTemplate = txTemplate;
         this.clock = clock;
+        this.bankGatewayEnabled = bankGatewayEnabled;
     }
 
     public record PaymentOutcome(int httpStatus, PaymentResponse body) {}
@@ -105,9 +109,10 @@ public class PaymentService {
 
         boolean bankIntentCommitted = false;
         try {
-            if (!req.method().isBankChannel()) {
+            if (!bankGatewayEnabled || !req.method().isBankChannel()) {
                 PaymentResponse response = txTemplate.execute(status -> {
-                    PaymentResponse resp = processCashPayment(tenantId, reservationId, normalizedAmount);
+                    PaymentResponse resp =
+                            processManualPayment(tenantId, reservationId, req.method(), normalizedAmount);
                     idempotencyService.completeInCurrentTx(SCOPE_PAY, idempotencyKey, HttpStatus.OK.value(), resp);
                     return resp;
                 });
@@ -177,7 +182,8 @@ public class PaymentService {
         }
     }
 
-    private PaymentResponse processCashPayment(UUID tenantId, UUID reservationId, BigDecimal amount) {
+    private PaymentResponse processManualPayment(
+            UUID tenantId, UUID reservationId, PaymentMethod method, BigDecimal amount) {
         ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "Reservation not found: " + reservationId));
@@ -191,7 +197,7 @@ public class PaymentService {
                 reservationId,
                 PaymentKind.PAYMENT,
                 amount,
-                PaymentMethod.CASH,
+                method,
                 null,
                 PaymentStatus.SUCCEEDED,
                 now,
@@ -208,7 +214,9 @@ public class PaymentService {
                 PaymentStatus.SUCCEEDED,
                 nextStatus.name(),
                 now,
-                "Cash payment settled to CASH_ON_HAND.");
+                method.isBankChannel()
+                        ? "Payment recorded manually."
+                        : "Cash payment settled to CASH_ON_HAND.");
     }
 
     private PendingSetup createPendingBankIntent(
@@ -232,6 +240,9 @@ public class PaymentService {
                 PaymentStatus.PENDING,
                 null,
                 now);
+        // Bump reservation version so any concurrent HoldExpirySweeper re-checks under EvalPlanQual
+        // and observes the newly committed PENDING intent instead of expiring the hold.
+        reservationRepo.touchVersion(tenantId, reservationId, now);
         return new PendingSetup(intent, res.propertyId(), res);
     }
 

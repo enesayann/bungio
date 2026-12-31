@@ -28,6 +28,7 @@ import com.villagov.reservation.HoldExpirySweeper;
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
+import com.villagov.reservation.ReservationRepository;
 import com.villagov.reservation.ReservationStatus;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -65,6 +66,9 @@ class ReviewHardeningIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     private HoldExpirySweeper holdExpirySweeper;
+
+    @Autowired
+    private ReservationRepository reservationRepo;
 
     @Autowired
     private AvailabilityCacheService availabilityCache;
@@ -203,6 +207,88 @@ class ReviewHardeningIntegrationTest extends AbstractIntegrationTest {
                 .isInstanceOf(ApiException.class)
                 .extracting("code")
                 .isEqualTo("RATE_LIMIT_EXCEEDED");
+    }
+
+    @Test
+    void rateLimitInterceptor_supportsCidrTrustedProxyRanges() {
+        RedisRateLimiter limiter = new RedisRateLimiter(redisTemplate, Clock.systemUTC(), true, 10);
+        RateLimitInterceptor interceptor =
+                new RateLimitInterceptor(limiter, 10, 2, 10, 2, "172.16.0.0/12,10.0.0.0/8");
+
+        String realClient = "203.0.113.77";
+        for (int i = 0; i < 2; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+            req.setRemoteAddr("172.18.0.5");
+            req.addHeader("X-Forwarded-For", "8.8.8." + i + ", " + realClient);
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+        MockHttpServletRequest spoofBlocked = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        spoofBlocked.setRemoteAddr("172.18.0.5");
+        spoofBlocked.addHeader("X-Forwarded-For", "9.9.9.9, " + realClient);
+        assertThatThrownBy(() -> interceptor.preHandle(spoofBlocked, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code")
+                .isEqualTo("RATE_LIMIT_EXCEEDED");
+
+        // Untrusted remote IP outside 172.16.0.0/12 cannot spoof X-Forwarded-For
+        String untrusted = "198.51.100." + ((int) (System.nanoTime() % 180) + 10);
+        for (int i = 0; i < 2; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+            req.setRemoteAddr(untrusted);
+            req.addHeader("X-Forwarded-For", "192.0.2." + (i + 1));
+            assertThat(interceptor.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        }
+        MockHttpServletRequest untrustedBlocked = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        untrustedBlocked.setRemoteAddr(untrusted);
+        untrustedBlocked.addHeader("X-Forwarded-For", "192.0.2.99");
+        assertThatThrownBy(() -> interceptor.preHandle(untrustedBlocked, new MockHttpServletResponse(), new Object()))
+                .isInstanceOf(ApiException.class)
+                .extracting("code")
+                .isEqualTo("RATE_LIMIT_EXCEEDED");
+    }
+
+    @Test
+    void touchVersionAndExpireOverdueHolds_skipsHoldWithPendingIntent() {
+        PropertyResponse prop = createProperty("RACE-" + UUID.randomUUID().toString().substring(0, 8));
+        LocalDate checkIn = LocalDate.now(ISTANBUL).plusDays(40);
+        ReservationResponse hold = createHold(prop.id(), checkIn, checkIn.plusDays(2));
+
+        Integer versionBefore = jdbc.sql("SELECT version FROM reservations WHERE id = :id")
+                .param("id", hold.id())
+                .query(Integer.class)
+                .single();
+        int touched = reservationRepo.touchVersion(DEFAULT_TEST_TENANT_ID, hold.id(), Instant.now());
+        assertThat(touched).isEqualTo(1);
+        Integer versionAfter = jdbc.sql("SELECT version FROM reservations WHERE id = :id")
+                .param("id", hold.id())
+                .query(Integer.class)
+                .single();
+        assertThat(versionAfter).isEqualTo(versionBefore + 1);
+
+        jdbc.sql("UPDATE reservations SET hold_expires_at = :past WHERE id = :id")
+                .param("past", Timestamp.from(Instant.now().minusSeconds(60)))
+                .param("id", hold.id())
+                .update();
+        UUID pendingId = UUID.randomUUID();
+        paymentIntentRepo.insert(
+                pendingId,
+                DEFAULT_TEST_TENANT_ID,
+                hold.id(),
+                PaymentKind.PAYMENT,
+                new BigDecimal("4800.00"),
+                PaymentMethod.IBAN,
+                "VG-RACE-" + pendingId,
+                PaymentStatus.PENDING,
+                null,
+                Instant.now());
+
+        List<ReservationRepository.ExpiredHoldRow> expired =
+                reservationRepo.expireOverdueHolds(Instant.now(), 100);
+        assertThat(expired).noneMatch(row -> row.id().equals(hold.id()));
+
+        ReservationDetailResponse afterSweep = rest.getForObject(
+                "/api/v1/reservations/{id}", ReservationDetailResponse.class, hold.id());
+        assertThat(afterSweep.reservation().status()).isEqualTo(ReservationStatus.HOLD);
     }
 
     @Test

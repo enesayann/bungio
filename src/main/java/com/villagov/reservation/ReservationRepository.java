@@ -226,6 +226,19 @@ public class ReservationRepository {
                 .update();
     }
 
+    public int touchVersion(UUID tenantId, UUID id, Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET version = version + 1,
+                       updated_at = :now
+                 WHERE id = :id AND tenant_id = :tenantId
+                """)
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .update();
+    }
+
     public int updateNotes(UUID tenantId, UUID id, String notes, Instant now) {
         return jdbc.sql("""
                 UPDATE reservations
@@ -356,6 +369,14 @@ public class ReservationRepository {
                        updated_at = :now
                   FROM due
                  WHERE r.id = due.id
+                   AND r.status = 'HOLD'
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM payment_intents pi
+                        WHERE pi.reservation_id = r.id
+                          AND pi.kind <> 'REFUND'
+                          AND pi.status IN ('PENDING', 'UNKNOWN')
+                   )
                 RETURNING r.id, r.tenant_id, r.property_id
                 """)
                 .param("now", Timestamp.from(now))

@@ -29,28 +29,40 @@ export function formatTrPhoneInput(raw: string): string {
   if (trimmed.startsWith("+")) {
     const afterPlus = trimmed.slice(1).replace(/\D/g, "");
     if (afterPlus.length === 0) return "+";
-    // Treat as foreign international number if not starting with +90
-    if (
-      (afterPlus.length === 1 && afterPlus !== "9") ||
-      (afterPlus.length >= 2 && !afterPlus.startsWith("90"))
-    ) {
+    if (afterPlus === "9") return "+9";
+    if (afterPlus === "90") return "+90";
+    // Non-Turkish international numbers (e.g. +971, +966, +49, +44)
+    if (!afterPlus.startsWith("90")) {
       const capped = afterPlus.slice(0, 15);
       const chunks = capped.match(/.{1,3}/g) ?? [capped];
       return `+${chunks.join(" ")}`;
     }
+    // Turkish number explicitly starting with +90
+    let local = afterPlus.slice(2);
+    if (local.length > 10 && local.startsWith("0")) local = local.slice(1);
+    local = local.slice(0, 10);
+    if (!local) return "+90";
+    const parts = [
+      local.slice(0, 3),
+      local.slice(3, 6),
+      local.slice(6, 8),
+      local.slice(8, 10),
+    ].filter(Boolean);
+    return `+90 ${parts.join(" ")}`;
   }
 
   let digits = raw.replace(/\D/g, "");
-  if (digits.startsWith("90")) digits = digits.slice(2);
+  if (digits.startsWith("90") && digits.length >= 12) digits = digits.slice(2);
   if (digits.startsWith("0")) digits = digits.slice(1);
   digits = digits.slice(0, 10);
 
   if (!digits) return "";
-  const p1 = digits.slice(0, 3);
-  const p2 = digits.slice(3, 6);
-  const p3 = digits.slice(6, 8);
-  const p4 = digits.slice(8, 10);
-  const parts = [p1, p2, p3, p4].filter(Boolean);
+  const parts = [
+    digits.slice(0, 3),
+    digits.slice(3, 6),
+    digits.slice(6, 8),
+    digits.slice(8, 10),
+  ].filter(Boolean);
   return `+90 ${parts.join(" ")}`;
 }
 

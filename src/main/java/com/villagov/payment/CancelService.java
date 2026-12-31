@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -54,6 +55,7 @@ public class CancelService {
     private final TransactionTemplate txTemplate;
     private final Clock clock;
     private final ZoneId businessZoneId;
+    private final boolean bankGatewayEnabled;
 
     public CancelService(
             ReservationRepository reservationRepo,
@@ -64,7 +66,8 @@ public class CancelService {
             AvailabilityCacheService availabilityCache,
             TransactionTemplate txTemplate,
             Clock clock,
-            ZoneId businessZoneId) {
+            ZoneId businessZoneId,
+            @Value("${villagov.payment.bank-gateway-enabled:false}") boolean bankGatewayEnabled) {
         this.reservationRepo = reservationRepo;
         this.intentRepo = intentRepo;
         this.ledgerService = ledgerService;
@@ -74,6 +77,7 @@ public class CancelService {
         this.txTemplate = txTemplate;
         this.clock = clock;
         this.businessZoneId = businessZoneId;
+        this.bankGatewayEnabled = bankGatewayEnabled;
     }
 
     public CancelPreviewResponse preview(UUID reservationId) {
@@ -255,26 +259,31 @@ public class CancelService {
         for (RefundLeg leg : legs) {
             hasAnyRefund = true;
             UUID legIntentId = UUID.randomUUID();
-            if (!leg.method().isBankChannel()) {
+            if (!bankGatewayEnabled || !leg.method().isBankChannel()) {
                 intentRepo.insert(
                         legIntentId,
                         tenantId,
                         res.id(),
                         PaymentKind.REFUND,
                         leg.amountTry(),
-                        PaymentMethod.CASH,
+                        leg.method(),
                         null,
                         PaymentStatus.SUCCEEDED,
                         now,
                         now);
+                LedgerAccountCode assetAccount = leg.method().isBankChannel()
+                        ? LedgerAccountCode.BANK_CLEARING
+                        : LedgerAccountCode.CASH_ON_HAND;
                 ledgerService.postEntry(
                         tenantId,
                         "REFUND_SETTLEMENT",
                         legIntentId,
-                        "Cash refund settled for cancelled reservation " + res.id(),
+                        leg.method().isBankChannel()
+                                ? "Manual refund recorded for cancelled reservation " + res.id()
+                                : "Cash refund settled for cancelled reservation " + res.id(),
                         List.of(
                                 PostingLine.debit(sourceAccount, leg.amountTry()),
-                                PostingLine.credit(LedgerAccountCode.CASH_ON_HAND, leg.amountTry())));
+                                PostingLine.credit(assetAccount, leg.amountTry())));
                 if (primaryRefundIntentId == null) {
                     primaryRefundIntentId = legIntentId;
                 }

@@ -69,8 +69,8 @@ export const PAYMENT_STATUS_STYLES: Record<PaymentStatus, StatusStyle> = {
     barClassName: "bg-[#EDE9FE] text-[#6D28D9] border border-[#C4B5FD]",
   },
   UNKNOWN: {
-    label: "Banka Sorgulanıyor",
-    shortLabel: "Banka Sorgusu",
+    label: "Kontrol Ediliyor",
+    shortLabel: "Bekliyor",
     bg: "#EDE9FE",
     text: "#6D28D9",
     border: "#C4B5FD",

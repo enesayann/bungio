@@ -594,7 +594,7 @@ export function DepositPaymentDrawer({
               <div className="flex items-start gap-2">
                 <AlertCircle size={16} className="shrink-0 mt-0.5" />
                 <div>
-                  <strong>Banka onayı bekleniyor.</strong> Bu işlem sonuçlanmadan yeni ödeme
+                  <strong>Bekleyen bir ödeme kaydı var.</strong> Bu işlem sonuçlanmadan yeni ödeme
                   girilemez veya iptal yapılamaz.
                 </div>
               </div>
