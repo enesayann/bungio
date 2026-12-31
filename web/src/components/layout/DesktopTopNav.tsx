@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Building2, CalendarDays, ListChecks, LogOut, Plus } from "lucide-react";
+import { Building2, CalendarDays, ListChecks, LogOut, Plus, Wallet } from "lucide-react";
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ export function DesktopTopNav({ onNewReservation, onOpenManage }: DesktopTopNavP
   const router = useRouter();
   const isCalendar = pathname === "/" || pathname.startsWith("/calendar");
   const isReservations = pathname.startsWith("/reservations");
+  const isFinance = pathname.startsWith("/finance");
 
   async function handleLogout() {
     await apiRequest("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -56,6 +57,19 @@ export function DesktopTopNav({ onNewReservation, onOpenManage }: DesktopTopNavP
           >
             <ListChecks size={16} />
             <span>Rezervasyonlar</span>
+          </Link>
+
+          <Link
+            href="/finance"
+            className={cn(
+              "min-h-[38px] px-3 rounded-lg inline-flex items-center gap-2 text-sm font-semibold transition-colors",
+              isFinance
+                ? "bg-[#DCFCE7] text-[#14532D]"
+                : "text-[#57534E] hover:bg-[#F5F5F4] hover:text-[#1C1917]"
+            )}
+          >
+            <Wallet size={16} />
+            <span>Kasa</span>
           </Link>
 
           {onOpenManage && (

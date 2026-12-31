@@ -82,12 +82,18 @@ async function handleProxy(request: NextRequest, context: RouteContext) {
       return res204;
     }
 
-    const text = await upstream.text();
-    const response = new NextResponse(text, {
+    const bodyBytes = await upstream.arrayBuffer();
+    const resHeaders: Record<string, string> = {
+      "Content-Type": upstream.headers.get("content-type") || "application/json",
+      "X-Content-Type-Options": "nosniff",
+    };
+    const contentDisposition = upstream.headers.get("content-disposition");
+    if (contentDisposition) {
+      resHeaders["Content-Disposition"] = contentDisposition;
+    }
+    const response = new NextResponse(bodyBytes, {
       status: upstream.status,
-      headers: {
-        "Content-Type": upstream.headers.get("content-type") || "application/json",
-      },
+      headers: resHeaders,
     });
     if (upstream.status === 401) {
       clearSessionCookie(response);

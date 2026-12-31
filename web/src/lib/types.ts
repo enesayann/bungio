@@ -2,6 +2,8 @@ export type BookingChannel = "WHATSAPP" | "INSTAGRAM" | "WEB" | "PHONE" | "AGENC
 export type ReservationStatus = "HOLD" | "CONFIRMED" | "PAID_IN_FULL" | "EXPIRED" | "CANCELLED";
 export type PaymentMethod = "IBAN" | "POS" | "CASH";
 export type PaymentStatus = "PENDING" | "UNKNOWN" | "SUCCEEDED" | "FAILED";
+export type HousekeepingStatus = "READY" | "NEEDS_CLEANING" | "IN_PROGRESS";
+export type ExpenseCategory = "CLEANING" | "UTILITIES" | "MAINTENANCE" | "SUPPLIES" | "OTHER";
 
 export interface UserProfile {
   id: string;
@@ -45,11 +47,100 @@ export interface Property {
   district: string;
   maxGuests: number;
   nightlyRateTry: number;
+  weekendRateTry?: number | null;
   depositRatio: number;
   active: boolean;
   description: string | null;
   coverImageUrl: string | null;
+  housekeepingStatus?: HousekeepingStatus;
+  icalToken?: string | null;
   createdAt: string;
+}
+
+export interface PropertyBlock {
+  id: string;
+  propertyId: string;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  source: "MANUAL" | "ICAL";
+  feedId: string | null;
+  externalUid: string | null;
+  createdAt: string;
+}
+
+export interface PriceOverride {
+  id: string;
+  propertyId: string;
+  startDate: string;
+  endDate: string;
+  nightlyRateTry: number;
+  label: string;
+  createdAt: string;
+}
+
+export interface PriceQuote {
+  propertyId: string;
+  checkIn: string;
+  checkOut: string;
+  nights: number;
+  totalAmountTry: number;
+  usesDynamicPricing: boolean;
+}
+
+export interface IcalFeed {
+  id: string;
+  propertyId: string;
+  name: string;
+  feedUrl: string;
+  lastSyncedAt: string | null;
+  lastStatus: "PENDING" | "OK" | "ERROR";
+  lastError: string | null;
+  importedCount: number;
+  createdAt: string;
+}
+
+export interface IcalSyncResult {
+  feed: IcalFeed;
+  importedCount: number;
+  skippedConflicts: number;
+}
+
+export interface Expense {
+  id: string;
+  businessId: string;
+  propertyId: string | null;
+  propertyName: string | null;
+  expenseDate: string;
+  category: ExpenseCategory;
+  amountTry: number;
+  description: string;
+  createdAt: string;
+}
+
+export interface PropertyFinanceBreakdown {
+  propertyId: string;
+  propertyName: string;
+  confirmedBookings: number;
+  occupiedNights: number;
+  collectedTry: number;
+  expensesTry: number;
+}
+
+export interface FinanceSummary {
+  month: string;
+  businessId: string | null;
+  totalCollectedTry: number;
+  bankCollectedTry: number;
+  cashCollectedTry: number;
+  totalExpensesTry: number;
+  netCashflowTry: number;
+  confirmedBookings: number;
+  occupiedNights: number;
+  availableNights: number;
+  occupancyPercent: number;
+  byProperty: PropertyFinanceBreakdown[];
+  expenses: Expense[];
 }
 
 export interface Reservation {
@@ -75,19 +166,20 @@ export interface Reservation {
 
 export interface PaymentIntentSummary {
   id: string;
-  kind: "PAYMENT" | "DEPOSIT" | "REMAINDER" | "REFUND";
+  kind: "PAYMENT" | "DEPOSIT" | "REMAINDER" | "REFUND" | "REVERSAL";
   amountTry: number;
   method: PaymentMethod;
   providerTxId: string | null;
   status: PaymentStatus;
   settledAt: string | null;
   failureReason: string | null;
+  reversedIntentId?: string | null;
 }
 
 export interface PaymentResponse {
   paymentIntentId: string;
   reservationId: string;
-  kind: "PAYMENT" | "DEPOSIT" | "REMAINDER" | "REFUND";
+  kind: "PAYMENT" | "DEPOSIT" | "REMAINDER" | "REFUND" | "REVERSAL";
   method: PaymentMethod;
   amountTry: number;
   providerTxId: string | null;
@@ -108,6 +200,7 @@ export interface CalendarResponse {
   businessId: string | null;
   properties: Property[];
   reservations: Reservation[];
+  blocks?: PropertyBlock[];
 }
 
 export interface AvailablePropertyOption {

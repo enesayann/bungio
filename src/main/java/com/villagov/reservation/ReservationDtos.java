@@ -86,7 +86,21 @@ public final class ReservationDtos {
             String providerTxId,
             String status,
             Instant settledAt,
-            String failureReason) {}
+            String failureReason,
+            UUID reversedIntentId) {
+
+        public PaymentIntentSummary(
+                UUID id,
+                String kind,
+                BigDecimal amountTry,
+                String method,
+                String providerTxId,
+                String status,
+                Instant settledAt,
+                String failureReason) {
+            this(id, kind, amountTry, method, providerTxId, status, settledAt, failureReason, null);
+        }
+    }
 
     public record ReservationDetailResponse(
             ReservationResponse reservation,
@@ -114,4 +128,9 @@ public final class ReservationDtos {
     public record MoveReservationRequest(@NotNull UUID targetPropertyId) {}
 
     public record ExtendHoldRequest(@Min(15) @Max(720) Integer extendMinutes) {}
+
+    public record RescheduleReservationRequest(
+            @NotNull LocalDate checkIn,
+            @NotNull LocalDate checkOut,
+            @DecimalMin("1.00") @Digits(integer = 10, fraction = 2) BigDecimal newTotalAmountTry) {}
 }

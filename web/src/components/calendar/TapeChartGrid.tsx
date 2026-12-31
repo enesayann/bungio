@@ -12,18 +12,27 @@ import {
 import { shortGuestName } from "@/lib/format";
 import { RESERVATION_STATUS_STYLES } from "@/lib/status";
 import { cn } from "@/lib/utils";
-import type { Property, Reservation } from "@/lib/types";
+import type { HousekeepingStatus, Property, PropertyBlock, Reservation } from "@/lib/types";
 
 interface TapeChartGridProps {
   fromDate: string;
   dayCount: 7 | 14;
   properties: Property[];
   reservations: Reservation[];
+  blocks?: PropertyBlock[];
   onShiftWindow: (deltaDays: number) => void;
   onJumpToday: () => void;
   onTapEmptyCell: (property: Property, day: string) => void;
   onTapReservation: (reservation: Reservation, property: Property) => void;
+  onTapBlock?: (block: PropertyBlock, property: Property) => void;
+  onHousekeepingChange?: (property: Property, next: HousekeepingStatus) => void;
 }
+
+const HK_META: Record<HousekeepingStatus, { label: string; dot: string; next: HousekeepingStatus }> = {
+  READY: { label: "Girişe Hazır", dot: "bg-[#14532D]", next: "NEEDS_CLEANING" },
+  NEEDS_CLEANING: { label: "Temizlik Bekliyor", dot: "bg-[#DC2626]", next: "IN_PROGRESS" },
+  IN_PROGRESS: { label: "Temizleniyor", dot: "bg-[#D97706]", next: "READY" },
+};
 
 /**
  * Custom CSS Grid Tape Chart (zero paid calendar libraries, zero drag-and-drop).
@@ -35,10 +44,13 @@ export function TapeChartGrid({
   dayCount,
   properties,
   reservations,
+  blocks = [],
   onShiftWindow,
   onJumpToday,
   onTapEmptyCell,
   onTapReservation,
+  onTapBlock,
+  onHousekeepingChange,
 }: TapeChartGridProps) {
   const days = dateSequence(fromDate, dayCount);
   const today = todayIstanbul();
@@ -129,6 +141,9 @@ export function TapeChartGrid({
                 r.status !== "CANCELLED" &&
                 r.status !== "EXPIRED"
             );
+            const propBlocks = blocks.filter((b) => b.propertyId === prop.id);
+            const hkStatus: HousekeepingStatus = prop.housekeepingStatus ?? "READY";
+            const hk = HK_META[hkStatus];
 
             return (
               <div key={prop.id} className="contents">
@@ -137,8 +152,21 @@ export function TapeChartGrid({
                   <div className="text-xs font-bold text-[#1C1917] leading-tight truncate">
                     {prop.name}
                   </div>
-                  <div className="text-[10px] text-[#57534E] tabular-nums truncate mt-0.5">
-                    {prop.active ? `${prop.maxGuests} kişi` : `Pasif · ${prop.maxGuests} kişi`}
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-[#57534E] tabular-nums truncate mt-0.5">
+                    <span className="truncate">
+                      {prop.active ? `${prop.maxGuests} kişi` : `Pasif · ${prop.maxGuests} kişi`}
+                    </span>
+                    {onHousekeepingChange && prop.active && (
+                      <button
+                        type="button"
+                        onClick={() => onHousekeepingChange(prop, hk.next)}
+                        title={`${hk.label} (değiştirmek için tıkla)`}
+                        className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[#F5F5F4] text-[9px] font-semibold text-[#57534E] shrink-0 cursor-pointer"
+                      >
+                        <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", hk.dot)} />
+                        <span>{hkStatus === "READY" ? "Hazır" : hkStatus === "NEEDS_CLEANING" ? "Kirli" : "Temizl."}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -231,6 +259,55 @@ export function TapeChartGrid({
                       </button>
                     );
                   })}
+
+                  {/* Manual & iCal Block Bars */}
+                  {propBlocks.map((blk) => {
+                    const sIdx = diffDays(fromDate, blk.startDate);
+                    const eIdx = diffDays(fromDate, blk.endDate);
+                    const rawStart = sIdx + 0.5;
+                    const rawEnd = eIdx + 0.5;
+                    const clampedStart = Math.max(0, rawStart);
+                    const clampedEnd = Math.min(dayCount, rawEnd);
+                    if (clampedEnd <= clampedStart) return null;
+
+                    const clippedLeft = rawStart < 0;
+                    const clippedRight = rawEnd > dayCount;
+                    const leftPct = (clampedStart / dayCount) * 100;
+                    const widthPct = ((clampedEnd - clampedStart) / dayCount) * 100;
+                    const topLeft = clippedLeft ? "0" : "8px";
+                    const bottomRight = clippedRight ? "100%" : "calc(100% - 8px)";
+                    const clipPath = `polygon(${topLeft} 0, 100% 0, ${bottomRight} 100%, 0 100%)`;
+                    const isIcal = blk.source === "ICAL";
+
+                    return (
+                      <button
+                        key={`blk-${blk.id}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTapBlock?.(blk, prop);
+                        }}
+                        title={`${isIcal ? "Dış Takvim" : "Kapalı"}: ${blk.reason} (${blk.startDate} – ${blk.endDate})`}
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          clipPath,
+                        }}
+                        className={cn(
+                          "absolute top-2 bottom-2 z-10 flex items-center justify-between gap-1 overflow-hidden whitespace-nowrap text-left cursor-pointer hover:brightness-95 transition-[filter]",
+                          clippedLeft ? "pl-1.5" : "pl-3",
+                          clippedRight ? "pr-1.5" : "pr-3",
+                          isIcal
+                            ? "bg-[#F3E8FF] text-[#6B21A8] border border-dashed border-[#A855F7]"
+                            : "bg-[#E7E5E4] text-[#44403C] border border-[#A8A29E]"
+                        )}
+                      >
+                        <span className="text-[11px] font-bold truncate">
+                          {isIcal ? "Dış Takvim" : `Kapalı · ${blk.reason}`}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -251,6 +328,14 @@ export function TapeChartGrid({
         <span className="inline-flex items-center gap-1.5">
           <span className="w-3 h-3 rounded-sm bg-[#DCFCE7] border border-[#86EFAC] inline-block" />
           Tam Ödendi
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-3 rounded-sm bg-[#E7E5E4] border border-[#A8A29E] inline-block" />
+          Kapalı
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-3 rounded-sm bg-[#F3E8FF] border border-dashed border-[#A855F7] inline-block" />
+          Dış Takvim
         </span>
         <span className="ml-auto text-[10px] text-[#78716C]">
           Çıkış ve giriş aynı gün çapraz ayrılır

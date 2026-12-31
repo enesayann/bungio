@@ -52,6 +52,8 @@ villagov:
   payment:
     bank-gateway-enabled: ${VILLAGOV_BANK_GATEWAY_ENABLED:false}
     stale-pending-seconds: ${VILLAGOV_STALE_PENDING_SECONDS:60}
+  ical:
+    allow-local-urls: ${VILLAGOV_ICAL_ALLOW_LOCAL_URLS:false}
   public-booking:
     max-advance-days: ${VILLAGOV_PUBLIC_MAX_ADVANCE_DAYS:365}
     max-nights: ${VILLAGOV_PUBLIC_MAX_NIGHTS:14}
@@ -73,3 +75,4 @@ villagov:
     hold-expiry-interval-ms: 15000
     payment-worker-interval-ms: 5000
     outbox-interval-ms: 2000
+    ical-sync-interval-ms: 1800000

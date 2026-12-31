@@ -40,17 +40,20 @@ public class PropertyRepository {
             String district,
             int maxGuests,
             BigDecimal nightlyRateTry,
+            BigDecimal weekendRateTry,
             BigDecimal depositRatio,
             String description,
             String coverImageUrl,
+            String icalToken,
             Instant now) {
         jdbc.sql("""
                 INSERT INTO properties (
                     id, tenant_id, business_id, code, slug, name, district, max_guests,
-                    nightly_rate_try, deposit_ratio, active, description, cover_image_url, created_at
+                    nightly_rate_try, weekend_rate_try, deposit_ratio, active, description,
+                    cover_image_url, ical_token, created_at
                 ) VALUES (
                     :id, :tenantId, :businessId, :code, :slug, :name, :district, :maxGuests,
-                    :rate, :ratio, TRUE, :description, :coverUrl, :now
+                    :rate, :weekendRate, :ratio, TRUE, :description, :coverUrl, :icalToken, :now
                 )
                 """)
                 .param("id", id)
@@ -62,12 +65,22 @@ public class PropertyRepository {
                 .param("district", district)
                 .param("maxGuests", maxGuests)
                 .param("rate", nightlyRateTry)
+                .param("weekendRate", weekendRateTry)
                 .param("ratio", depositRatio)
                 .param("description", description)
                 .param("coverUrl", coverImageUrl)
+                .param("icalToken", icalToken)
                 .param("now", Timestamp.from(now))
                 .update();
         return findById(tenantId, id).orElseThrow();
+    }
+
+    public Optional<PropertyWithTenant> findByIcalToken(String icalToken) {
+        return jdbc.sql(baseSelect() + " WHERE p.ical_token = :token")
+                .param("token", icalToken)
+                .query((rs, rowNum) -> new PropertyWithTenant(
+                        rs.getObject("tenant_id", UUID.class), mapProperty(rs, rowNum)))
+                .optional();
     }
 
     public Optional<PropertyResponse> findById(UUID tenantId, UUID id) {
@@ -121,6 +134,12 @@ public class PropertyRepository {
                         WHERE r.property_id = p.id
                           AND r.status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
                           AND r.stay_period && daterange(:checkIn, :checkOut, '[)')
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1
+                         FROM property_blocks pb
+                        WHERE pb.property_id = p.id
+                          AND pb.block_period && daterange(:checkIn, :checkOut, '[)')
                    )
                 """);
         Map<String, Object> params = new HashMap<>();
@@ -195,10 +214,13 @@ public class PropertyRepository {
             String district,
             int maxGuests,
             BigDecimal nightlyRateTry,
+            BigDecimal weekendRateTry,
             BigDecimal depositRatio,
             boolean active,
             String description,
-            String coverImageUrl) {
+            String coverImageUrl,
+            String housekeepingStatus,
+            Instant housekeepingUpdatedAt) {
         jdbc.sql("""
                 UPDATE properties
                    SET business_id = :businessId,
@@ -206,10 +228,13 @@ public class PropertyRepository {
                        district = :district,
                        max_guests = :maxGuests,
                        nightly_rate_try = :rate,
+                       weekend_rate_try = :weekendRate,
                        deposit_ratio = :ratio,
                        active = :active,
                        description = :description,
-                       cover_image_url = :coverUrl
+                       cover_image_url = :coverUrl,
+                       housekeeping_status = :hkStatus,
+                       housekeeping_updated_at = COALESCE(:hkUpdatedAt, housekeeping_updated_at)
                  WHERE id = :id AND tenant_id = :tenantId
                 """)
                 .param("businessId", businessId)
@@ -217,26 +242,53 @@ public class PropertyRepository {
                 .param("district", district)
                 .param("maxGuests", maxGuests)
                 .param("rate", nightlyRateTry)
+                .param("weekendRate", weekendRateTry)
                 .param("ratio", depositRatio)
                 .param("active", active)
                 .param("description", description)
                 .param("coverUrl", coverImageUrl)
+                .param("hkStatus", housekeepingStatus)
+                .param("hkUpdatedAt", housekeepingUpdatedAt != null ? Timestamp.from(housekeepingUpdatedAt) : null)
                 .param("id", id)
                 .param("tenantId", tenantId)
                 .update();
         return findById(tenantId, id).orElseThrow();
     }
 
+    public int updateHousekeepingStatus(UUID tenantId, UUID id, String status, Instant now) {
+        return jdbc.sql("""
+                UPDATE properties
+                   SET housekeeping_status = :status,
+                       housekeeping_updated_at = :now
+                 WHERE id = :id AND tenant_id = :tenantId
+                """)
+                .param("status", status)
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .update();
+    }
+
     public List<BookedRange> findActiveRanges(UUID propertyId, LocalDate from, LocalDate to) {
         return jdbc.sql("""
-                SELECT lower(stay_period) AS check_in,
-                       upper(stay_period) AS check_out,
-                       status
-                  FROM reservations
-                 WHERE property_id = :propertyId
-                   AND status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
-                   AND stay_period && daterange(:fromDate, :toDate, '[)')
-                 ORDER BY lower(stay_period)
+                SELECT check_in, check_out, status
+                  FROM (
+                      SELECT lower(stay_period) AS check_in,
+                             upper(stay_period) AS check_out,
+                             status
+                        FROM reservations
+                       WHERE property_id = :propertyId
+                         AND status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
+                         AND stay_period && daterange(:fromDate, :toDate, '[)')
+                      UNION ALL
+                      SELECT lower(block_period) AS check_in,
+                             upper(block_period) AS check_out,
+                             'BLOCKED' AS status
+                        FROM property_blocks
+                       WHERE property_id = :propertyId
+                         AND block_period && daterange(:fromDate, :toDate, '[)')
+                  ) ranges
+                 ORDER BY check_in
                 """)
                 .param("propertyId", propertyId)
                 .param("fromDate", Date.valueOf(from))
@@ -252,7 +304,8 @@ public class PropertyRepository {
         return """
                 SELECT p.id, p.tenant_id, p.business_id, b.name AS business_name,
                        p.code, p.slug, p.name, p.district, p.max_guests,
-                       p.nightly_rate_try, p.deposit_ratio, p.active, p.description, p.cover_image_url, p.created_at
+                       p.nightly_rate_try, p.weekend_rate_try, p.deposit_ratio, p.active,
+                       p.description, p.cover_image_url, p.housekeeping_status, p.ical_token, p.created_at
                   FROM properties p
                   JOIN businesses b ON b.id = p.business_id
                 """;
@@ -273,6 +326,9 @@ public class PropertyRepository {
                 rs.getBoolean("active"),
                 rs.getString("description"),
                 rs.getString("cover_image_url"),
-                rs.getTimestamp("created_at").toInstant());
+                rs.getTimestamp("created_at").toInstant(),
+                rs.getBigDecimal("weekend_rate_try"),
+                rs.getString("housekeeping_status"),
+                rs.getString("ical_token"));
     }
 }

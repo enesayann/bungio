@@ -139,11 +139,10 @@ class V4ToV5MigrationIntegrationTest {
                             PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, new BigDecimal("20000.00"))));
         });
 
-        // 3. Migrate from V4 to V5 specifically (V6 is verified separately)
+        // 3. Migrate from V4 to latest (verifies V5 backfill + V6-V8 full forward compatibility)
         Flyway.configure()
                 .dataSource(ds)
                 .locations("classpath:db/migration")
-                .target("5")
                 .load()
                 .migrate();
 

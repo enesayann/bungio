@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -35,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class PaymentService {
 
     private static final String SCOPE_PAY = "PAY_RESERVATION";
+    private static final String SCOPE_REVERSE = "REVERSE_PAYMENT";
 
     private final ReservationRepository reservationRepo;
     private final PaymentIntentRepository intentRepo;
@@ -46,6 +48,7 @@ public class PaymentService {
     private final TransactionTemplate txTemplate;
     private final Clock clock;
     private final boolean bankGatewayEnabled;
+    private final long operatorHoldTtlMinutes;
 
     public PaymentService(
             ReservationRepository reservationRepo,
@@ -57,7 +60,8 @@ public class PaymentService {
             AvailabilityCacheService availabilityCache,
             TransactionTemplate txTemplate,
             Clock clock,
-            @Value("${villagov.payment.bank-gateway-enabled:false}") boolean bankGatewayEnabled) {
+            @Value("${villagov.payment.bank-gateway-enabled:false}") boolean bankGatewayEnabled,
+            @Value("${villagov.hold-ttl.operator-minutes:180}") long operatorHoldTtlMinutes) {
         this.reservationRepo = reservationRepo;
         this.intentRepo = intentRepo;
         this.ledgerService = ledgerService;
@@ -68,6 +72,7 @@ public class PaymentService {
         this.txTemplate = txTemplate;
         this.clock = clock;
         this.bankGatewayEnabled = bankGatewayEnabled;
+        this.operatorHoldTtlMinutes = operatorHoldTtlMinutes;
     }
 
     public record PaymentOutcome(int httpStatus, PaymentResponse body) {}
@@ -402,29 +407,33 @@ public class PaymentService {
                         "Reservation could not transition to PAID_IN_FULL.");
             }
 
-            ledgerService.postEntry(
-                    tenantId,
-                    "REVENUE_RECOGNITION",
-                    res.id(),
-                    "Full stay revenue recognized for reservation " + res.id(),
-                    List.of(
-                            PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, res.totalAmountTry()),
-                            PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry())));
+            if (!ledgerService.hasRevenueRecognized(tenantId, res.id())) {
+                // First recognition uses reservation ID; subsequent recognitions after a reversal use payment intent ID
+                UUID revRefId = ledgerService.hasRevenueRecognitionRef(tenantId, res.id()) ? intent.id() : res.id();
+                ledgerService.postEntry(
+                        tenantId,
+                        "REVENUE_RECOGNITION",
+                        revRefId,
+                        "Full stay revenue recognized for reservation " + res.id(),
+                        List.of(
+                                PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, res.totalAmountTry()),
+                                PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry())));
 
-            if (res.channel() == BookingChannel.AGENCY
-                    && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
-                BigDecimal commission = res.totalAmountTry()
-                        .multiply(res.agencyCommissionRatio())
-                        .setScale(2, RoundingMode.HALF_UP);
-                if (commission.compareTo(BigDecimal.ZERO) > 0) {
-                    ledgerService.postEntry(
-                            tenantId,
-                            "AGENCY_COMMISSION_ACCRUAL",
-                            res.id(),
-                            "Agency commission accrued for reservation " + res.id(),
-                            List.of(
-                                    PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
-                                    PostingLine.credit(LedgerAccountCode.AGENCY_PAYABLE, commission)));
+                if (res.channel() == BookingChannel.AGENCY
+                        && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
+                    BigDecimal commission = res.totalAmountTry()
+                            .multiply(res.agencyCommissionRatio())
+                            .setScale(2, RoundingMode.HALF_UP);
+                    if (commission.compareTo(BigDecimal.ZERO) > 0) {
+                        ledgerService.postEntry(
+                                tenantId,
+                                "AGENCY_COMMISSION_ACCRUAL",
+                                revRefId,
+                                "Agency commission accrued for reservation " + res.id(),
+                                List.of(
+                                        PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
+                                        PostingLine.credit(LedgerAccountCode.AGENCY_PAYABLE, commission)));
+                    }
                 }
             }
 
@@ -471,6 +480,169 @@ public class PaymentService {
                         "paymentIntentId", intent.id().toString(),
                         "amountTry", intent.amountTry().toPlainString()));
         return ReservationStatus.CONFIRMED;
+    }
+
+    public PaymentResponse reversePayment(
+            UUID reservationId, UUID paymentIntentId, String idempotencyKey, String reason) {
+        UUID tenantId = TenantContext.requireTenantId();
+        String cleanReason = (reason == null || reason.isBlank()) ? "Hatali odeme duzeltmesi" : reason.trim();
+        String hash = idempotencyService.hashPayload(Map.of(
+                "reservationId", reservationId.toString(),
+                "paymentIntentId", paymentIntentId.toString(),
+                "reason", cleanReason));
+        AcquireResult acquired = idempotencyService.acquire(SCOPE_REVERSE, idempotencyKey, hash);
+        if (acquired.replay()) {
+            return idempotencyService.deserialize(
+                    acquired.cachedResponse().responseBodyJson(), PaymentResponse.class);
+        }
+
+        record ReverseOutcome(PaymentResponse response, UUID propertyId) {}
+
+        try {
+            ReverseOutcome outcome = txTemplate.execute(status -> {
+                ReservationResponse res = reservationRepo.findByIdForUpdate(tenantId, reservationId)
+                        .orElseThrow(() -> new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "RESERVATION_NOT_FOUND",
+                                "Reservation not found: " + reservationId));
+                if (res.status() != ReservationStatus.CONFIRMED && res.status() != ReservationStatus.PAID_IN_FULL) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "INVALID_RESERVATION_STATE",
+                            "Payments can only be reversed on CONFIRMED or PAID_IN_FULL reservations.");
+                }
+                if (intentRepo.hasActivePendingOrUnknownIntent(res.id())) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "PAYMENT_IN_FLIGHT",
+                            "Cannot reverse a payment while another payment or refund is PENDING or UNKNOWN.");
+                }
+
+                PaymentIntentRow original = intentRepo.findByIdForUpdate(paymentIntentId)
+                        .filter(p -> p.tenantId().equals(tenantId) && p.reservationId().equals(reservationId))
+                        .orElseThrow(() -> new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "PAYMENT_NOT_FOUND",
+                                "Payment intent not found: " + paymentIntentId));
+                if (original.status() != PaymentStatus.SUCCEEDED
+                        || original.kind() == PaymentKind.REFUND
+                        || original.kind() == PaymentKind.REVERSAL) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "PAYMENT_NOT_REVERSIBLE",
+                            "Only succeeded incoming payments can be reversed.");
+                }
+                if (intentRepo.isReversed(original.id())) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "PAYMENT_ALREADY_REVERSED",
+                            "This payment has already been reversed.");
+                }
+
+                Instant now = clock.instant();
+                UUID reversalId = UUID.randomUUID();
+                intentRepo.insert(
+                        reversalId,
+                        tenantId,
+                        res.id(),
+                        PaymentKind.REVERSAL,
+                        original.amountTry(),
+                        original.method(),
+                        null,
+                        PaymentStatus.SUCCEEDED,
+                        now,
+                        now,
+                        original.id());
+
+                // Reverse revenue recognition first if reservation was PAID_IN_FULL
+                if (res.status() == ReservationStatus.PAID_IN_FULL
+                        && ledgerService.hasRevenueRecognized(tenantId, res.id())) {
+                    ledgerService.postEntry(
+                            tenantId,
+                            "REVENUE_REVERSAL",
+                            reversalId,
+                            "Revenue reversed due to payment correction for reservation " + res.id(),
+                            List.of(
+                                    PostingLine.debit(LedgerAccountCode.BOOKING_REVENUE, res.totalAmountTry()),
+                                    PostingLine.credit(LedgerAccountCode.DEPOSIT_LIABILITY, res.totalAmountTry())));
+                    if (res.channel() == BookingChannel.AGENCY
+                            && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
+                        BigDecimal commission = res.totalAmountTry()
+                                .multiply(res.agencyCommissionRatio())
+                                .setScale(2, RoundingMode.HALF_UP);
+                        if (commission.compareTo(BigDecimal.ZERO) > 0) {
+                            ledgerService.postEntry(
+                                    tenantId,
+                                    "AGENCY_COMMISSION_REVERSAL",
+                                    reversalId,
+                                    "Agency commission reversed due to payment correction for reservation " + res.id(),
+                                    List.of(
+                                            PostingLine.debit(LedgerAccountCode.AGENCY_PAYABLE, commission),
+                                            PostingLine.credit(LedgerAccountCode.AGENCY_COMMISSION, commission)));
+                        }
+                    }
+                }
+
+                LedgerAccountCode assetAccount = original.method().isBankChannel()
+                        ? LedgerAccountCode.BANK_CLEARING
+                        : LedgerAccountCode.CASH_ON_HAND;
+                ledgerService.postEntry(
+                        tenantId,
+                        "PAYMENT_REVERSAL",
+                        reversalId,
+                        "Payment reversal (" + cleanReason + ") for intent " + original.id(),
+                        List.of(
+                                PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, original.amountTry()),
+                                PostingLine.credit(assetAccount, original.amountTry())));
+
+                BigDecimal newPaid = intentRepo.sumSucceededNonRefundPayments(res.id());
+                ReservationStatus nextStatus;
+                if (newPaid.compareTo(BigDecimal.ZERO) <= 0) {
+                    nextStatus = ReservationStatus.HOLD;
+                    reservationRepo.updateStatus(tenantId, res.id(), res.status(), ReservationStatus.HOLD, now);
+                    reservationRepo.updateHoldExpiresAt(
+                            tenantId, res.id(), now.plus(operatorHoldTtlMinutes, ChronoUnit.MINUTES), now);
+                } else if (newPaid.compareTo(res.totalAmountTry()) < 0) {
+                    nextStatus = ReservationStatus.CONFIRMED;
+                    if (res.status() != ReservationStatus.CONFIRMED) {
+                        reservationRepo.updateStatus(tenantId, res.id(), res.status(), ReservationStatus.CONFIRMED, now);
+                    }
+                } else {
+                    nextStatus = ReservationStatus.PAID_IN_FULL;
+                }
+
+                outboxService.enqueueForTenant(
+                        tenantId,
+                        "RESERVATION",
+                        res.id(),
+                        "PAYMENT_REVERSED",
+                        Map.of(
+                                "reservationId", res.id().toString(),
+                                "originalIntentId", original.id().toString(),
+                                "reversalIntentId", reversalId.toString(),
+                                "amountTry", original.amountTry().toPlainString(),
+                                "reason", cleanReason));
+
+                PaymentResponse resp = new PaymentResponse(
+                        reversalId,
+                        res.id(),
+                        PaymentKind.REVERSAL,
+                        original.method(),
+                        original.amountTry(),
+                        null,
+                        PaymentStatus.SUCCEEDED,
+                        nextStatus.name(),
+                        now,
+                        "Payment reversed.");
+                idempotencyService.completeInCurrentTx(SCOPE_REVERSE, idempotencyKey, HttpStatus.OK.value(), resp);
+                return new ReverseOutcome(resp, res.propertyId());
+            });
+            availabilityCache.evictProperty(outcome.propertyId());
+            return outcome.response();
+        } catch (RuntimeException ex) {
+            idempotencyService.release(SCOPE_REVERSE, idempotencyKey);
+            throw ex;
+        }
     }
 
     private PaymentResponse markBankPaymentUnknown(UUID intentId) {

@@ -1,6 +1,8 @@
 package com.villagov.calendar;
 
 import com.villagov.auth.TenantContext;
+import com.villagov.block.BlockDtos.BlockResponse;
+import com.villagov.block.BlockRepository;
 import com.villagov.business.BusinessService;
 import com.villagov.common.ApiException;
 import com.villagov.property.PropertyDtos.PropertyResponse;
@@ -27,19 +29,33 @@ public class CalendarController {
             LocalDate to,
             UUID businessId,
             List<PropertyResponse> properties,
-            List<ReservationResponse> reservations) {}
+            List<ReservationResponse> reservations,
+            List<BlockResponse> blocks) {
+
+        public CalendarResponse(
+                LocalDate from,
+                LocalDate to,
+                UUID businessId,
+                List<PropertyResponse> properties,
+                List<ReservationResponse> reservations) {
+            this(from, to, businessId, properties, reservations, List.of());
+        }
+    }
 
     private final BusinessService businessService;
     private final PropertyService propertyService;
     private final ReservationRepository reservationRepository;
+    private final BlockRepository blockRepository;
 
     public CalendarController(
             BusinessService businessService,
             PropertyService propertyService,
-            ReservationRepository reservationRepository) {
+            ReservationRepository reservationRepository,
+            BlockRepository blockRepository) {
         this.businessService = businessService;
         this.propertyService = propertyService;
         this.reservationRepository = reservationRepository;
+        this.blockRepository = blockRepository;
     }
 
     @GetMapping
@@ -60,12 +76,15 @@ public class CalendarController {
         }
         List<ReservationResponse> reservations =
                 reservationRepository.findActiveOverlappingForCalendar(tenantId, from, to, businessId);
+        List<BlockResponse> blocks =
+                blockRepository.findOverlappingForCalendar(tenantId, from, to, businessId);
         java.util.Set<UUID> reservedPropertyIds = reservations.stream()
                 .map(ReservationResponse::propertyId)
                 .collect(java.util.stream.Collectors.toSet());
+        blocks.forEach(b -> reservedPropertyIds.add(b.propertyId()));
         List<PropertyResponse> properties = propertyService.list(false, businessId).stream()
                 .filter(p -> p.active() || reservedPropertyIds.contains(p.id()))
                 .toList();
-        return new CalendarResponse(from, to, businessId, properties, reservations);
+        return new CalendarResponse(from, to, businessId, properties, reservations, blocks);
     }
 }

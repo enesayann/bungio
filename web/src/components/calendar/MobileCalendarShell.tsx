@@ -3,7 +3,7 @@
 import { CalendarDays, LayoutList } from "lucide-react";
 import { MobileDailyView } from "@/components/calendar/MobileDailyView";
 import { MobileMonthlyView } from "@/components/calendar/MobileMonthlyView";
-import type { Property, Reservation } from "@/lib/types";
+import type { HousekeepingStatus, Property, PropertyBlock, Reservation } from "@/lib/types";
 
 interface MobileCalendarShellProps {
   mode: "daily" | "monthly";
@@ -15,6 +15,7 @@ interface MobileCalendarShellProps {
   selectedPropertyId: string;
   properties: Property[];
   reservations: Reservation[];
+  blocks?: PropertyBlock[];
   onSelectDate: (ymd: string) => void;
   onShiftWeek: (deltaDays: number) => void;
   onJumpToday: () => void;
@@ -22,6 +23,8 @@ interface MobileCalendarShellProps {
   onShiftMonth: (delta: number) => void;
   onOpenQuickHold: (property: Property, day: string, suggestedCheckOut?: string) => void;
   onOpenReservation: (reservation: Reservation, property: Property) => void;
+  onTapBlock?: (block: PropertyBlock, property: Property) => void;
+  onHousekeepingChange?: (property: Property, next: HousekeepingStatus) => void;
 }
 
 export function MobileCalendarShell({
@@ -34,6 +37,7 @@ export function MobileCalendarShell({
   selectedPropertyId,
   properties,
   reservations,
+  blocks = [],
   onSelectDate,
   onShiftWeek,
   onJumpToday,
@@ -41,6 +45,8 @@ export function MobileCalendarShell({
   onShiftMonth,
   onOpenQuickHold,
   onOpenReservation,
+  onTapBlock,
+  onHousekeepingChange,
 }: MobileCalendarShellProps) {
   return (
     <div className="space-y-3">
@@ -87,11 +93,14 @@ export function MobileCalendarShell({
           selectedDate={selectedDate}
           properties={properties}
           reservations={reservations}
+          blocks={blocks}
           onSelectDate={onSelectDate}
           onShiftWeek={onShiftWeek}
           onJumpToday={onJumpToday}
           onOpenQuickHold={onOpenQuickHold}
           onOpenReservation={onOpenReservation}
+          onTapBlock={onTapBlock}
+          onHousekeepingChange={onHousekeepingChange}
         />
       ) : (
         <MobileMonthlyView
@@ -100,10 +109,12 @@ export function MobileCalendarShell({
           properties={properties}
           selectedPropertyId={selectedPropertyId}
           reservations={reservations}
+          blocks={blocks}
           onSelectProperty={onSelectProperty}
           onShiftMonth={onShiftMonth}
           onOpenQuickHold={onOpenQuickHold}
           onOpenReservation={onOpenReservation}
+          onTapBlock={onTapBlock}
         />
       )}
     </div>

@@ -5,17 +5,23 @@ import type { TodayDashboardResponse } from "@/lib/types";
 
 interface TodaySummaryStripProps {
   dashboard: TodayDashboardResponse | null;
+  needsCleaningCount?: number;
   onOpenPendingHolds: () => void;
 }
 
-export function TodaySummaryStrip({ dashboard, onOpenPendingHolds }: TodaySummaryStripProps) {
+export function TodaySummaryStrip({
+  dashboard,
+  needsCleaningCount = 0,
+  onOpenPendingHolds,
+}: TodaySummaryStripProps) {
   if (!dashboard) return null;
 
   const hasCheckIn = dashboard.todayCheckInCount > 0;
   const hasCheckOut = dashboard.todayCheckOutCount > 0;
   const hasHolds = dashboard.activeHoldCount > 0;
   const hasUnknown = dashboard.unknownBankPaymentsCount > 0;
-  const allZero = !hasCheckIn && !hasCheckOut && !hasHolds && !hasUnknown;
+  const hasCleaning = needsCleaningCount > 0;
+  const allZero = !hasCheckIn && !hasCheckOut && !hasHolds && !hasUnknown && !hasCleaning;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-[#E7E5E4] text-xs">
@@ -46,6 +52,12 @@ export function TodaySummaryStrip({ dashboard, onOpenPendingHolds }: TodaySummar
               <span>{dashboard.activeHoldCount} Kapora Bekliyor</span>
               <ChevronRight size={13} />
             </button>
+          )}
+
+          {hasCleaning && (
+            <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]">
+              {needsCleaningCount} Temizlik Bekliyor
+            </span>
           )}
         </div>
       )}

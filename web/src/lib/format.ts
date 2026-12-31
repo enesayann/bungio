@@ -107,7 +107,7 @@ export function paymentStatusLabelTr(status: PaymentStatus): string {
     case "PENDING":
       return "İşleniyor";
     case "UNKNOWN":
-      return "Banka onayı bekleniyor";
+      return "Kontrol ediliyor";
     case "FAILED":
       return "Başarısız";
   }

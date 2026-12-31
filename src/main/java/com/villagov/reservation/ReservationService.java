@@ -1,6 +1,7 @@
 package com.villagov.reservation;
 
 import com.villagov.auth.TenantContext;
+import com.villagov.block.BlockRepository;
 import com.villagov.common.ApiException;
 import com.villagov.common.GlobalExceptionHandler;
 import com.villagov.idempotency.IdempotencyService;
@@ -11,12 +12,14 @@ import com.villagov.ledger.LedgerService;
 import com.villagov.outbox.OutboxService;
 import com.villagov.payment.PaymentIntentRepository;
 import com.villagov.property.AvailabilityCacheService;
+import com.villagov.property.PricingService;
 import com.villagov.property.PropertyDtos.AvailablePropertyOption;
 import com.villagov.property.PropertyDtos.PropertyResponse;
 import com.villagov.property.PropertyService;
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
 import com.villagov.reservation.ReservationDtos.MoveOptionsResponse;
 import com.villagov.reservation.ReservationDtos.MoveTargetOption;
+import com.villagov.reservation.ReservationDtos.RescheduleReservationRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import java.math.BigDecimal;
@@ -44,9 +47,12 @@ public class ReservationService {
 
     private static final String SCOPE_CREATE_HOLD = "CREATE_HOLD";
     private static final String SCOPE_MOVE = "MOVE_RESERVATION";
+    private static final String SCOPE_RESCHEDULE = "RESCHEDULE_RESERVATION";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final PropertyService propertyService;
+    private final PricingService pricingService;
+    private final BlockRepository blockRepository;
     private final ReservationRepository reservationRepository;
     private final PaymentIntentRepository paymentIntentRepository;
     private final LedgerService ledgerService;
@@ -61,6 +67,8 @@ public class ReservationService {
 
     public ReservationService(
             PropertyService propertyService,
+            PricingService pricingService,
+            BlockRepository blockRepository,
             ReservationRepository reservationRepository,
             PaymentIntentRepository paymentIntentRepository,
             LedgerService ledgerService,
@@ -73,6 +81,8 @@ public class ReservationService {
             @Value("${villagov.hold-ttl.operator-minutes:180}") long operatorHoldTtlMinutes,
             @Value("${villagov.hold-ttl.public-minutes:15}") long publicHoldTtlMinutes) {
         this.propertyService = propertyService;
+        this.pricingService = pricingService;
+        this.blockRepository = blockRepository;
         this.reservationRepository = reservationRepository;
         this.paymentIntentRepository = paymentIntentRepository;
         this.ledgerService = ledgerService;
@@ -155,9 +165,15 @@ public class ReservationService {
                     throw new ApiException(
                             HttpStatus.CONFLICT, "PROPERTY_INACTIVE", "Property is not active.");
                 }
-                BigDecimal suggestedTotal = prop.nightlyRateTry()
-                        .multiply(BigDecimal.valueOf(nights))
-                        .setScale(2, RoundingMode.HALF_UP);
+                if (blockRepository.hasOverlap(tenantId, req.propertyId(), req.checkIn(), req.checkOut())) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "DATE_RANGE_UNAVAILABLE",
+                            "Requested dates overlap a blocked period.");
+                }
+                BigDecimal suggestedTotal = pricingService
+                        .calculateQuote(tenantId, prop, req.checkIn(), req.checkOut())
+                        .totalAmountTry();
                 BigDecimal total = (!isPublicRequest && req.totalAmountTry() != null)
                         ? req.totalAmountTry().setScale(2, RoundingMode.HALF_UP)
                         : suggestedTotal;
@@ -315,11 +331,13 @@ public class ReservationService {
                         "Reservation state changed concurrently while updating total.");
             }
 
-            if (nextStatus == ReservationStatus.PAID_IN_FULL) {
+            if (nextStatus == ReservationStatus.PAID_IN_FULL
+                    && !ledgerService.hasRevenueRecognized(tenantId, res.id())) {
+                UUID revRefId = ledgerService.hasRevenueRecognitionRef(tenantId, res.id()) ? UUID.randomUUID() : res.id();
                 ledgerService.postEntry(
                         tenantId,
                         "REVENUE_RECOGNITION",
-                        res.id(),
+                        revRefId,
                         "Full stay revenue recognized after total adjustment for reservation " + res.id(),
                         List.of(
                                 PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, normalizedNewTotal),
@@ -334,7 +352,7 @@ public class ReservationService {
                         ledgerService.postEntry(
                                 tenantId,
                                 "AGENCY_COMMISSION_ACCRUAL",
-                                res.id(),
+                                revRefId,
                                 "Agency commission accrued for reservation " + res.id(),
                                 List.of(
                                         PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
@@ -617,6 +635,12 @@ public class ReservationService {
                             "DIFFERENT_BUSINESS",
                             "Reservations can only be moved between properties belonging to the same business.");
                 }
+                if (blockRepository.hasOverlap(tenantId, targetPropertyId, res.checkIn(), res.checkOut())) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "DATE_RANGE_UNAVAILABLE",
+                            "Target property is blocked for these dates.");
+                }
 
                 Instant now = clock.instant();
                 int updated = reservationRepository.updatePropertyId(
@@ -659,6 +683,176 @@ public class ReservationService {
             throw ex;
         } catch (RuntimeException ex) {
             idempotencyService.release(SCOPE_MOVE, idempotencyKey);
+            throw ex;
+        }
+    }
+
+    public ReservationResponse reschedule(
+            UUID reservationId, String idempotencyKey, RescheduleReservationRequest req) {
+        UUID tenantId = TenantContext.requireTenantId();
+        LocalDate todayIstanbul = LocalDate.ofInstant(clock.instant(), businessZoneId);
+        if (req.checkIn().isBefore(todayIstanbul)) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "CHECKIN_DATE_IN_PAST",
+                    "Check-in date (" + req.checkIn() + ") cannot be before today (" + todayIstanbul + ").");
+        }
+        long nights = ChronoUnit.DAYS.between(req.checkIn(), req.checkOut());
+        if (nights < 1 || nights > 60) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "INVALID_STAY_PERIOD",
+                    "Stay must be between 1 and 60 nights (checkOut > checkIn).");
+        }
+
+        String hash = idempotencyService.hashPayload(Map.of(
+                "reservationId", reservationId.toString(),
+                "checkIn", req.checkIn().toString(),
+                "checkOut", req.checkOut().toString(),
+                "newTotal", req.newTotalAmountTry() != null ? req.newTotalAmountTry().toPlainString() : "KEEP"));
+        AcquireResult acquired = idempotencyService.acquire(SCOPE_RESCHEDULE, idempotencyKey, hash);
+        if (acquired.replay()) {
+            return idempotencyService.deserialize(
+                    acquired.cachedResponse().responseBodyJson(), ReservationResponse.class);
+        }
+
+        record RescheduleOutcome(ReservationResponse response, UUID propertyId) {}
+
+        try {
+            RescheduleOutcome outcome = txTemplate.execute(status -> {
+                ReservationResponse initial = reservationRepository.findById(tenantId, reservationId)
+                        .orElseThrow(() -> new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "RESERVATION_NOT_FOUND",
+                                "Reservation not found: " + reservationId));
+                reservationRepository.lockPropertyForBooking(initial.propertyId());
+
+                ReservationResponse res = reservationRepository.findByIdForUpdate(tenantId, reservationId)
+                        .orElseThrow(() -> new ApiException(
+                                HttpStatus.NOT_FOUND,
+                                "RESERVATION_NOT_FOUND",
+                                "Reservation not found: " + reservationId));
+
+                if (res.status() != ReservationStatus.HOLD
+                        && res.status() != ReservationStatus.CONFIRMED
+                        && res.status() != ReservationStatus.PAID_IN_FULL) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "RESCHEDULE_NOT_ALLOWED",
+                            "Only HOLD, CONFIRMED, or PAID_IN_FULL reservations can be rescheduled.");
+                }
+                if (paymentIntentRepository.hasActivePendingOrUnknownIntent(reservationId)) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "PAYMENT_IN_FLIGHT",
+                            "Cannot reschedule while a payment or refund is PENDING or UNKNOWN.");
+                }
+                if (blockRepository.hasOverlap(tenantId, res.propertyId(), req.checkIn(), req.checkOut())) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "DATE_RANGE_UNAVAILABLE",
+                            "Requested dates overlap a blocked period.");
+                }
+
+                BigDecimal nextTotal = res.totalAmountTry();
+                ReservationStatus nextStatus = res.status();
+                BigDecimal paid = paymentIntentRepository.sumSucceededNonRefundPayments(reservationId);
+                if (req.newTotalAmountTry() != null) {
+                    BigDecimal requestedTotal = req.newTotalAmountTry().setScale(2, RoundingMode.HALF_UP);
+                    if (res.status() == ReservationStatus.PAID_IN_FULL
+                            && requestedTotal.compareTo(res.totalAmountTry()) != 0) {
+                        throw new ApiException(
+                                HttpStatus.CONFLICT,
+                                "ALREADY_PAID_IN_FULL",
+                                "Cannot modify total amount on a PAID_IN_FULL reservation.");
+                    }
+                    if (requestedTotal.compareTo(paid) < 0) {
+                        throw new ApiException(
+                                HttpStatus.UNPROCESSABLE_ENTITY,
+                                "TOTAL_BELOW_PAID_AMOUNT",
+                                "New total (" + requestedTotal.toPlainString()
+                                        + ") cannot be less than already paid amount (" + paid.toPlainString() + ").");
+                    }
+                    nextTotal = requestedTotal;
+                    if (paid.compareTo(BigDecimal.ZERO) > 0 && nextTotal.compareTo(paid) == 0) {
+                        nextStatus = ReservationStatus.PAID_IN_FULL;
+                    }
+                }
+
+                Instant now = clock.instant();
+                int updated = reservationRepository.updateStayPeriodAndTotal(
+                        tenantId, reservationId, req.checkIn(), req.checkOut(), nextTotal, res.status(), nextStatus, now);
+                if (updated != 1) {
+                    throw new ApiException(
+                            HttpStatus.CONFLICT,
+                            "RESERVATION_STATE_CHANGED",
+                            "Reservation state changed concurrently during reschedule.");
+                }
+
+                if (nextStatus == ReservationStatus.PAID_IN_FULL
+                        && res.status() != ReservationStatus.PAID_IN_FULL
+                        && !ledgerService.hasRevenueRecognized(tenantId, res.id())) {
+                    UUID revRefId = ledgerService.hasRevenueRecognitionRef(tenantId, res.id())
+                            ? UUID.randomUUID()
+                            : res.id();
+                    ledgerService.postEntry(
+                            tenantId,
+                            "REVENUE_RECOGNITION",
+                            revRefId,
+                            "Full stay revenue recognized on reschedule for reservation " + res.id(),
+                            List.of(
+                                    PostingLine.debit(LedgerAccountCode.DEPOSIT_LIABILITY, nextTotal),
+                                    PostingLine.credit(LedgerAccountCode.BOOKING_REVENUE, nextTotal)));
+                    if (res.channel() == BookingChannel.AGENCY
+                            && res.agencyCommissionRatio().compareTo(BigDecimal.ZERO) > 0) {
+                        BigDecimal commission = nextTotal
+                                .multiply(res.agencyCommissionRatio())
+                                .setScale(2, RoundingMode.HALF_UP);
+                        if (commission.compareTo(BigDecimal.ZERO) > 0) {
+                            ledgerService.postEntry(
+                                    tenantId,
+                                    "AGENCY_COMMISSION_ACCRUAL",
+                                    revRefId,
+                                    "Agency commission accrued for reservation " + res.id(),
+                                    List.of(
+                                            PostingLine.debit(LedgerAccountCode.AGENCY_COMMISSION, commission),
+                                            PostingLine.credit(LedgerAccountCode.AGENCY_PAYABLE, commission)));
+                        }
+                    }
+                }
+
+                outboxService.enqueueForTenant(
+                        tenantId,
+                        "RESERVATION",
+                        reservationId,
+                        "RESERVATION_RESCHEDULED",
+                        Map.of(
+                                "reservationId", reservationId.toString(),
+                                "oldCheckIn", res.checkIn().toString(),
+                                "oldCheckOut", res.checkOut().toString(),
+                                "newCheckIn", req.checkIn().toString(),
+                                "newCheckOut", req.checkOut().toString(),
+                                "totalAmountTry", nextTotal.toPlainString()));
+
+                ReservationResponse updatedRes = reservationRepository.findById(tenantId, reservationId).orElseThrow();
+                idempotencyService.completeInCurrentTx(
+                        SCOPE_RESCHEDULE, idempotencyKey, HttpStatus.OK.value(), updatedRes);
+                return new RescheduleOutcome(updatedRes, res.propertyId());
+            });
+
+            availabilityCache.evictProperty(outcome.propertyId());
+            return outcome.response();
+        } catch (DataAccessException ex) {
+            idempotencyService.release(SCOPE_RESCHEDULE, idempotencyKey);
+            if ("23P01".equals(GlobalExceptionHandler.extractSqlState(ex))) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "DATE_RANGE_UNAVAILABLE",
+                        "Requested dates overlap another active reservation.");
+            }
+            throw ex;
+        } catch (RuntimeException ex) {
+            idempotencyService.release(SCOPE_RESCHEDULE, idempotencyKey);
             throw ex;
         }
     }

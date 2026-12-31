@@ -334,8 +334,18 @@ public class CancelService {
 
     private CancellationSuggestion computeSuggestion(
             ReservationResponse res, List<PaymentIntentRow> history, long daysBefore) {
+        java.util.Set<UUID> reversedIds = history.stream()
+                .filter(p -> p.kind() == PaymentKind.REVERSAL
+                        && p.status() == PaymentStatus.SUCCEEDED
+                        && p.reversedIntentId() != null)
+                .map(PaymentIntentRow::reversedIntentId)
+                .collect(java.util.stream.Collectors.toSet());
+
         List<PaymentIntentRow> settledPayments = history.stream()
-                .filter(p -> p.kind() != PaymentKind.REFUND && p.status() == PaymentStatus.SUCCEEDED)
+                .filter(p -> p.kind() != PaymentKind.REFUND
+                        && p.kind() != PaymentKind.REVERSAL
+                        && p.status() == PaymentStatus.SUCCEEDED
+                        && !reversedIds.contains(p.id()))
                 .sorted(Comparator
                         .comparing(PaymentIntentRow::settledAt, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(PaymentIntentRow::createdAt))
@@ -367,8 +377,18 @@ public class CancelService {
         if (totalRefundAmount.compareTo(BigDecimal.ZERO) <= 0) {
             return List.of();
         }
+        java.util.Set<UUID> reversedIds = history.stream()
+                .filter(p -> p.kind() == PaymentKind.REVERSAL
+                        && p.status() == PaymentStatus.SUCCEEDED
+                        && p.reversedIntentId() != null)
+                .map(PaymentIntentRow::reversedIntentId)
+                .collect(java.util.stream.Collectors.toSet());
+
         List<PaymentIntentRow> lifoPayments = history.stream()
-                .filter(p -> p.kind() != PaymentKind.REFUND && p.status() == PaymentStatus.SUCCEEDED)
+                .filter(p -> p.kind() != PaymentKind.REFUND
+                        && p.kind() != PaymentKind.REVERSAL
+                        && p.status() == PaymentStatus.SUCCEEDED
+                        && !reversedIds.contains(p.id()))
                 .sorted(Comparator
                         .comparing(PaymentIntentRow::settledAt, Comparator.nullsLast(Comparator.reverseOrder()))
                         .thenComparing(PaymentIntentRow::createdAt, Comparator.reverseOrder()))

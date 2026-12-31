@@ -4,6 +4,7 @@ import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
 import com.villagov.reservation.ReservationDtos.ExtendHoldRequest;
 import com.villagov.reservation.ReservationDtos.MoveOptionsResponse;
 import com.villagov.reservation.ReservationDtos.MoveReservationRequest;
+import com.villagov.reservation.ReservationDtos.RescheduleReservationRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
 import com.villagov.reservation.ReservationDtos.ReservationResponse;
 import com.villagov.reservation.ReservationDtos.UpdateReservationNotesRequest;
@@ -93,5 +94,13 @@ public class ReservationController {
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody MoveReservationRequest request) {
         return reservationService.move(id, idempotencyKey, request.targetPropertyId());
+    }
+
+    @PostMapping("/{id}/reschedule")
+    public ReservationResponse reschedule(
+            @PathVariable UUID id,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody RescheduleReservationRequest request) {
+        return reservationService.reschedule(id, idempotencyKey, request);
     }
 }

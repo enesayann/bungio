@@ -5,6 +5,7 @@ import com.villagov.payment.PaymentDtos.CancelReservationRequest;
 import com.villagov.payment.PaymentDtos.CancelReservationResponse;
 import com.villagov.payment.PaymentDtos.PayReservationRequest;
 import com.villagov.payment.PaymentDtos.PaymentResponse;
+import com.villagov.payment.PaymentDtos.ReversePaymentRequest;
 import com.villagov.payment.PaymentService.PaymentOutcome;
 import jakarta.validation.Valid;
 import java.util.UUID;
@@ -51,5 +52,15 @@ public class PaymentController {
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody(required = false) CancelReservationRequest request) {
         return cancelService.cancel(id, idempotencyKey, request);
+    }
+
+    @PostMapping("/{id}/payments/{paymentId}/reverse")
+    public PaymentResponse reversePayment(
+            @PathVariable UUID id,
+            @PathVariable UUID paymentId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody(required = false) ReversePaymentRequest request) {
+        return paymentService.reversePayment(
+                id, paymentId, idempotencyKey, request != null ? request.reason() : null);
     }
 }

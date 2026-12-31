@@ -115,13 +115,19 @@ public class LedgerService {
     }
 
     public boolean hasRevenueRecognized(UUID tenantId, UUID reservationId) {
-        Integer cnt = jdbc.sql("""
+        Integer net = jdbc.sql("""
                 SELECT (
                     SELECT COUNT(*)
                       FROM ledger_entries le
                      WHERE le.tenant_id = :tenantId
                        AND le.reference_type = 'REVENUE_RECOGNITION'
-                       AND le.reference_id = :resId
+                       AND (
+                           le.reference_id = :resId
+                           OR le.reference_id IN (
+                               SELECT pi.id FROM payment_intents pi
+                                WHERE pi.tenant_id = :tenantId AND pi.reservation_id = :resId
+                           )
+                       )
                 ) + (
                     SELECT COUNT(*)
                       FROM payment_intents pi
@@ -131,10 +137,37 @@ public class LedgerService {
                        AND le.reference_id = pi.id
                      WHERE pi.tenant_id = :tenantId
                        AND pi.reservation_id = :resId
+                ) - (
+                    SELECT COUNT(*)
+                      FROM ledger_entries le
+                     WHERE le.tenant_id = :tenantId
+                       AND le.reference_type = 'REVENUE_REVERSAL'
+                       AND (
+                           le.reference_id = :resId
+                           OR le.reference_id IN (
+                               SELECT pi.id FROM payment_intents pi
+                                WHERE pi.tenant_id = :tenantId AND pi.reservation_id = :resId
+                           )
+                       )
                 )
                 """)
                 .param("tenantId", tenantId)
                 .param("resId", reservationId)
+                .query(Integer.class)
+                .single();
+        return net != null && net > 0;
+    }
+
+    public boolean hasRevenueRecognitionRef(UUID tenantId, UUID referenceId) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM ledger_entries
+                 WHERE tenant_id = :tenantId
+                   AND reference_type = 'REVENUE_RECOGNITION'
+                   AND reference_id = :refId
+                """)
+                .param("tenantId", tenantId)
+                .param("refId", referenceId)
                 .query(Integer.class)
                 .single();
         return cnt != null && cnt > 0;

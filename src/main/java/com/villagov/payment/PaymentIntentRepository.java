@@ -26,7 +26,38 @@ public class PaymentIntentRepository {
             String failureReason,
             Instant settledAt,
             Instant createdAt,
-            Instant updatedAt) {}
+            Instant updatedAt,
+            UUID reversedIntentId) {
+
+        public PaymentIntentRow(
+                UUID id,
+                UUID tenantId,
+                UUID reservationId,
+                PaymentKind kind,
+                BigDecimal amountTry,
+                PaymentMethod method,
+                String providerTxId,
+                PaymentStatus status,
+                String failureReason,
+                Instant settledAt,
+                Instant createdAt,
+                Instant updatedAt) {
+            this(
+                    id,
+                    tenantId,
+                    reservationId,
+                    kind,
+                    amountTry,
+                    method,
+                    providerTxId,
+                    status,
+                    failureReason,
+                    settledAt,
+                    createdAt,
+                    updatedAt,
+                    null);
+        }
+    }
 
     private final JdbcClient jdbc;
 
@@ -45,13 +76,39 @@ public class PaymentIntentRepository {
             PaymentStatus status,
             Instant settledAt,
             Instant now) {
+        return insert(
+                id,
+                tenantId,
+                reservationId,
+                kind,
+                amountTry,
+                method,
+                providerTxId,
+                status,
+                settledAt,
+                now,
+                null);
+    }
+
+    public PaymentIntentRow insert(
+            UUID id,
+            UUID tenantId,
+            UUID reservationId,
+            PaymentKind kind,
+            BigDecimal amountTry,
+            PaymentMethod method,
+            String providerTxId,
+            PaymentStatus status,
+            Instant settledAt,
+            Instant now,
+            UUID reversedIntentId) {
         jdbc.sql("""
                 INSERT INTO payment_intents (
                     id, tenant_id, reservation_id, kind, amount_try, method, provider_tx_id,
-                    status, settled_at, version, created_at, updated_at
+                    status, settled_at, version, created_at, updated_at, reversed_intent_id
                 ) VALUES (
                     :id, :tenantId, :resId, :kind, :amount, :method, :txId,
-                    :status, :settledAt, 0, :now, :now
+                    :status, :settledAt, 0, :now, :now, :reversedIntentId
                 )
                 """)
                 .param("id", id)
@@ -64,9 +121,36 @@ public class PaymentIntentRepository {
                 .param("status", status.name())
                 .param("settledAt", settledAt != null ? Timestamp.from(settledAt) : null)
                 .param("now", Timestamp.from(now))
+                .param("reversedIntentId", reversedIntentId)
                 .update();
         return new PaymentIntentRow(
-                id, tenantId, reservationId, kind, amountTry, method, providerTxId, status, null, settledAt, now, now);
+                id,
+                tenantId,
+                reservationId,
+                kind,
+                amountTry,
+                method,
+                providerTxId,
+                status,
+                null,
+                settledAt,
+                now,
+                now,
+                reversedIntentId);
+    }
+
+    public boolean isReversed(UUID intentId) {
+        Integer cnt = jdbc.sql("""
+                SELECT COUNT(*)
+                  FROM payment_intents
+                 WHERE reversed_intent_id = :id
+                   AND kind = 'REVERSAL'
+                   AND status = 'SUCCEEDED'
+                """)
+                .param("id", intentId)
+                .query(Integer.class)
+                .single();
+        return cnt != null && cnt > 0;
     }
 
     public Optional<PaymentIntentRow> findByIdForUpdate(UUID id) {
@@ -110,7 +194,7 @@ public class PaymentIntentRepository {
                 SELECT COUNT(*)
                   FROM payment_intents
                  WHERE reservation_id = :resId
-                   AND kind <> 'REFUND'
+                   AND kind NOT IN ('REFUND', 'REVERSAL')
                    AND status IN ('PENDING', 'UNKNOWN')
                 """)
                 .param("resId", reservationId)
@@ -121,7 +205,7 @@ public class PaymentIntentRepository {
 
     public BigDecimal sumSucceededNonRefundPayments(UUID reservationId) {
         return jdbc.sql("""
-                SELECT COALESCE(SUM(amount_try), 0.00)
+                SELECT COALESCE(SUM(CASE WHEN kind = 'REVERSAL' THEN -amount_try ELSE amount_try END), 0.00)
                   FROM payment_intents
                  WHERE reservation_id = :resId
                    AND kind <> 'REFUND'
@@ -140,7 +224,7 @@ public class PaymentIntentRepository {
                 WITH due AS (
                     SELECT id
                       FROM payment_intents
-                     WHERE kind <> 'REFUND'
+                     WHERE kind NOT IN ('REFUND', 'REVERSAL')
                        AND status = 'PENDING'
                        AND updated_at <= :staleBefore
                        AND (locked_until IS NULL OR locked_until <= :now)
@@ -153,7 +237,7 @@ public class PaymentIntentRepository {
                   FROM due
                  WHERE pi.id = due.id
                 RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
-                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
+                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at, pi.reversed_intent_id
                 """)
                 .param("staleBefore", Timestamp.from(staleBefore))
                 .param("now", Timestamp.from(now))
@@ -180,7 +264,7 @@ public class PaymentIntentRepository {
                   FROM due
                  WHERE pi.id = due.id
                 RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
-                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
+                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at, pi.reversed_intent_id
                 """)
                 .param("now", Timestamp.from(now))
                 .param("leaseUntil", Timestamp.from(leaseUntil))
@@ -225,7 +309,7 @@ public class PaymentIntentRepository {
                   FROM due
                  WHERE pi.id = due.id
                 RETURNING pi.id, pi.tenant_id, pi.reservation_id, pi.kind, pi.amount_try, pi.method, pi.provider_tx_id,
-                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at
+                          pi.status, pi.failure_reason, pi.settled_at, pi.created_at, pi.updated_at, pi.reversed_intent_id
                 """)
                 .param("retryBefore", Timestamp.from(retryBefore))
                 .param("now", Timestamp.from(now))
@@ -264,7 +348,7 @@ public class PaymentIntentRepository {
     private String baseSelect() {
         return """
                 SELECT id, tenant_id, reservation_id, kind, amount_try, method, provider_tx_id,
-                       status, failure_reason, settled_at, created_at, updated_at
+                       status, failure_reason, settled_at, created_at, updated_at, reversed_intent_id
                   FROM payment_intents
                 """;
     }
@@ -283,6 +367,7 @@ public class PaymentIntentRepository {
                 rs.getString("failure_reason"),
                 settled != null ? settled.toInstant() : null,
                 rs.getTimestamp("created_at").toInstant(),
-                rs.getTimestamp("updated_at").toInstant());
+                rs.getTimestamp("updated_at").toInstant(),
+                rs.getObject("reversed_intent_id", UUID.class));
     }
 }

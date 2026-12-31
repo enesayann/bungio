@@ -44,6 +44,8 @@ public final class PaymentDtos {
             @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal refundAmountTry,
             @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal expectedPaidTry) {}
 
+    public record ReversePaymentRequest(String reason) {}
+
     public record CancelReservationResponse(
             UUID reservationId,
             String reservationStatus,

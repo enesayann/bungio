@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, Lock, Plus } from "lucide-react";
 import {
   addDays,
   dateSequence,
@@ -16,19 +16,43 @@ import { formatTry, shortGuestName } from "@/lib/format";
 import { RESERVATION_STATUS_STYLES } from "@/lib/status";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { Property, Reservation } from "@/lib/types";
+import type { HousekeepingStatus, Property, PropertyBlock, Reservation } from "@/lib/types";
 
 interface MobileDailyViewProps {
   fromDate: string;
   selectedDate: string;
   properties: Property[];
   reservations: Reservation[];
+  blocks?: PropertyBlock[];
   onSelectDate: (ymd: string) => void;
   onShiftWeek: (deltaDays: number) => void;
   onJumpToday: () => void;
   onOpenQuickHold: (property: Property, day: string, suggestedCheckOut?: string) => void;
   onOpenReservation: (reservation: Reservation, property: Property) => void;
+  onTapBlock?: (block: PropertyBlock, property: Property) => void;
+  onHousekeepingChange?: (property: Property, next: HousekeepingStatus) => void;
 }
+
+const HK_STYLES: Record<
+  HousekeepingStatus,
+  { label: string; cls: string; next: HousekeepingStatus }
+> = {
+  READY: {
+    label: "Girişe Hazır",
+    cls: "bg-[#DCFCE7] text-[#14532D] border border-[#86EFAC]",
+    next: "NEEDS_CLEANING",
+  },
+  NEEDS_CLEANING: {
+    label: "Temizlik Bekliyor",
+    cls: "bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]",
+    next: "IN_PROGRESS",
+  },
+  IN_PROGRESS: {
+    label: "Temizleniyor",
+    cls: "bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/60",
+    next: "READY",
+  },
+};
 
 const ACCENT_STRIPE: Record<string, string> = {
   HOLD: "border-l-4 border-l-[#F59E0B]",
@@ -41,11 +65,14 @@ export function MobileDailyView({
   selectedDate,
   properties,
   reservations,
+  blocks = [],
   onSelectDate,
   onShiftWeek,
   onJumpToday,
   onOpenQuickHold,
   onOpenReservation,
+  onTapBlock,
+  onHousekeepingChange,
 }: MobileDailyViewProps) {
   const days = dateSequence(fromDate, 7);
   const today = todayIstanbul();
@@ -182,14 +209,80 @@ export function MobileDailyView({
       <ul className="space-y-2.5">
         {properties.map((prop) => {
           const propRes = activeReservations.filter((r) => r.propertyId === prop.id);
+          const propBlocks = blocks.filter((b) => b.propertyId === prop.id);
           const staying = propRes.find((r) => r.checkIn <= selectedDate && selectedDate < r.checkOut) ?? null;
+          const blocking = propBlocks.find((b) => b.startDate <= selectedDate && selectedDate < b.endDate) ?? null;
           const departing = propRes.find((r) => r.checkOut === selectedDate) ?? null;
+          const hkStatus: HousekeepingStatus = prop.housekeepingStatus ?? "READY";
+          const hk = HK_STYLES[hkStatus];
+
+          // Case 0: Blocked (manual maintenance or external iCal)
+          if (!staying && blocking) {
+            const isIcal = blocking.source === "ICAL";
+            const nights = Math.max(1, diffDays(blocking.startDate, blocking.endDate));
+            return (
+              <li
+                key={prop.id}
+                className={cn(
+                  "bg-white border border-[#E7E5E4] rounded-2xl overflow-hidden border-l-4",
+                  isIcal ? "border-l-[#A855F7]" : "border-l-[#78716C]"
+                )}
+              >
+                {departing && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenReservation(departing, prop)}
+                    className="w-full px-3.5 py-2 bg-[#FAFAF9] border-b border-[#E7E5E4] flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#57534E] truncate">
+                      <ArrowUpRight size={14} className="text-[#92400E] shrink-0" />
+                      <span className="truncate">
+                        Çıkış: <strong className="text-[#1C1917]">{shortGuestName(departing.guestName)}</strong>
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#14532D] shrink-0">Detay</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onTapBlock?.(blocking, prop)}
+                  className="w-full p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold text-[#1C1917] truncate">{prop.name}</span>
+                      <Badge
+                        className={
+                          isIcal
+                            ? "bg-[#F3E8FF] text-[#6B21A8] border border-[#C084FC]"
+                            : "bg-[#F5F5F4] text-[#44403C] border border-[#A8A29E]"
+                        }
+                      >
+                        <Lock size={11} className="mr-1" />
+                        {isIcal ? "Dış Takvim" : "Kapalı"}
+                      </Badge>
+                    </div>
+                    <div className="text-xs font-semibold text-[#44403C] truncate">
+                      {blocking.reason}
+                    </div>
+                    <div className="text-[11px] text-[#57534E] tabular-nums">
+                      {formatTrRange(blocking.startDate, blocking.endDate)} ({nights} gece)
+                    </div>
+                  </div>
+                  <span className="text-xs font-semibold text-[#57534E] shrink-0">Yönet</span>
+                </button>
+              </li>
+            );
+          }
 
           // Case A & B: Vacant afternoon (optionally with morning checkout)
           if (!staying) {
             const isPastDay = selectedDate < today;
             const nextDay = addDays(selectedDate, 1);
-            const nextNightOccupied = propRes.some((r) => r.checkIn <= nextDay && nextDay < r.checkOut);
+            const nextNightOccupied =
+              propRes.some((r) => r.checkIn <= nextDay && nextDay < r.checkOut) ||
+              propBlocks.some((b) => b.startDate <= nextDay && nextDay < b.endDate);
             const suggestedCheckOut = nextNightOccupied ? nextDay : addDays(selectedDate, 2);
             return (
               <li
@@ -228,6 +321,18 @@ export function MobileDailyView({
                         <Badge className="bg-[#F5F5F4] text-[#57534E] border border-[#D6D3D1]">
                           Pasif
                         </Badge>
+                      )}
+                      {onHousekeepingChange && prop.active && (selectedDate === today || hkStatus !== "READY") && (
+                        <button
+                          type="button"
+                          onClick={() => onHousekeepingChange(prop, hk.next)}
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[10px] font-bold cursor-pointer",
+                            hk.cls
+                          )}
+                        >
+                          {hk.label}
+                        </button>
                       )}
                     </div>
                     <div className="text-xs text-[#57534E] tabular-nums">

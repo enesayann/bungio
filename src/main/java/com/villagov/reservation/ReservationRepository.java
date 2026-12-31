@@ -239,6 +239,37 @@ public class ReservationRepository {
                 .update();
     }
 
+    public int updateStayPeriodAndTotal(
+            UUID tenantId,
+            UUID id,
+            LocalDate checkIn,
+            LocalDate checkOut,
+            BigDecimal totalAmountTry,
+            ReservationStatus expectedStatus,
+            ReservationStatus newStatus,
+            Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET stay_period = daterange(:checkIn, :checkOut, '[)'),
+                       total_amount_try = :total,
+                       status = :newStatus,
+                       version = version + 1,
+                       updated_at = :now
+                 WHERE id = :id
+                   AND tenant_id = :tenantId
+                   AND status = :expectedStatus
+                """)
+                .param("checkIn", Date.valueOf(checkIn))
+                .param("checkOut", Date.valueOf(checkOut))
+                .param("total", totalAmountTry)
+                .param("newStatus", newStatus.name())
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .param("expectedStatus", expectedStatus.name())
+                .update();
+    }
+
     public int updateHoldExpiresAt(
             UUID tenantId, UUID id, Instant newExpiresAt, Instant now) {
         return jdbc.sql("""
@@ -302,7 +333,7 @@ public class ReservationRepository {
                   JOIN properties p ON p.id = r.property_id
                   LEFT JOIN (
                       SELECT pi.reservation_id,
-                             SUM(CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END) AS paid_amount_try
+                             SUM(CASE WHEN pi.kind IN ('REFUND', 'REVERSAL') THEN -pi.amount_try ELSE pi.amount_try END) AS paid_amount_try
                         FROM payment_intents pi
                        WHERE pi.tenant_id = :tenantId
                          AND pi.status = 'SUCCEEDED'
@@ -411,7 +442,7 @@ public class ReservationRepository {
 
     public List<PaymentIntentSummary> findPaymentSummaries(UUID tenantId, UUID reservationId) {
         return jdbc.sql("""
-                SELECT id, kind, amount_try, method, provider_tx_id, status, settled_at, failure_reason
+                SELECT id, kind, amount_try, method, provider_tx_id, status, settled_at, failure_reason, reversed_intent_id
                   FROM payment_intents
                  WHERE tenant_id = :tenantId AND reservation_id = :reservationId
                  ORDER BY created_at ASC
@@ -428,7 +459,8 @@ public class ReservationRepository {
                             rs.getString("provider_tx_id"),
                             rs.getString("status"),
                             settled != null ? settled.toInstant() : null,
-                            rs.getString("failure_reason"));
+                            rs.getString("failure_reason"),
+                            rs.getObject("reversed_intent_id", UUID.class));
                 })
                 .list();
     }
@@ -439,7 +471,7 @@ public class ReservationRepository {
                        r.agency_commission_ratio, lower(r.stay_period) AS check_in, upper(r.stay_period) AS check_out,
                        r.status, r.total_amount_try, r.cancel_deposit_ratio,
                        COALESCE((
-                           SELECT SUM(CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END)
+                           SELECT SUM(CASE WHEN pi.kind IN ('REFUND', 'REVERSAL') THEN -pi.amount_try ELSE pi.amount_try END)
                              FROM payment_intents pi
                             WHERE pi.reservation_id = r.id
                               AND pi.status = 'SUCCEEDED'

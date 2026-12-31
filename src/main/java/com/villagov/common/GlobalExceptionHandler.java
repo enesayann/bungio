@@ -2,6 +2,7 @@ package com.villagov.common;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.Locale;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -20,7 +21,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ProblemDetail> handleApiException(ApiException ex) {
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(ex.getStatus(), ex.getMessage());
         pd.setTitle(ex.getCode());
-        pd.setType(URI.create("https://villagov.local/errors/" + ex.getCode().toLowerCase()));
+        pd.setType(URI.create("https://villagov.local/errors/" + ex.getCode().toLowerCase(Locale.ROOT)));
         pd.setProperty("code", ex.getCode());
         pd.setProperty("timestamp", Instant.now().toString());
         HttpHeaders headers = new HttpHeaders();

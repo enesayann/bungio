@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { DayPicker, type DateRange } from "react-day-picker";
 import { tr } from "date-fns/locale";
 import {
@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Lock,
   MessageCircle,
 } from "lucide-react";
 import { AppDrawer } from "@/components/ui/drawer";
@@ -35,6 +36,7 @@ import type {
   AvailablePropertyOption,
   BookingChannel,
   Business,
+  PriceQuote,
   Property,
   Reservation,
 } from "@/lib/types";
@@ -77,6 +79,10 @@ export function QuickHoldDrawer({
     ? initialCheckOut
     : addDays(initialCheckIn, 2);
   const initialNights = Math.max(1, diffDays(initialCheckIn, defaultCheckOut));
+
+  const [drawerMode, setDrawerMode] = useState<"guest" | "block">("guest");
+  const [blockReason, setBlockReason] = useState("Bakım / Özel kullanım");
+  const [dynamicPriceApplied, setDynamicPriceApplied] = useState(false);
 
   const [propertyId, setPropertyId] = useState(defaultProp?.id ?? "");
   const [checkIn, setCheckIn] = useState(initialCheckIn);
@@ -121,15 +127,45 @@ export function QuickHoldDrawer({
   const selectedProperty = properties.find((p) => p.id === propertyId) ?? null;
   const nights = Math.max(1, diffDays(checkIn, checkOut));
 
+  async function applyQuoteFor(propId: string, nextIn: string, nextOut: string) {
+    if (!propId || nextOut <= nextIn) return;
+    try {
+      const qs = new URLSearchParams({ checkIn: nextIn, checkOut: nextOut });
+      const q = await apiRequest<PriceQuote>(`/api/proxy/properties/${propId}/quote?${qs}`);
+      setTotalAmount(String(Math.round(q.totalAmountTry)));
+      setDynamicPriceApplied(q.usesDynamicPricing);
+    } catch {
+      const prop = properties.find((p) => p.id === propId);
+      if (prop) {
+        setTotalAmount(String(Math.round(prop.nightlyRateTry * Math.max(1, diffDays(nextIn, nextOut)))));
+      }
+      setDynamicPriceApplied(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !defaultProp?.id || (initialTotalTry && initialTotalTry > 0)) return;
+    let active = true;
+    const qs = new URLSearchParams({ checkIn: initialCheckIn, checkOut: defaultCheckOut });
+    apiRequest<PriceQuote>(`/api/proxy/properties/${defaultProp.id}/quote?${qs}`)
+      .then((q) => {
+        if (!active) return;
+        setTotalAmount(String(Math.round(q.totalAmountTry)));
+        setDynamicPriceApplied(q.usesDynamicPricing);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [defaultCheckOut, defaultProp?.id, initialCheckIn, initialTotalTry, open]);
+
   function handleSelectNights(n: number) {
     const nextOut = addDays(checkIn, n);
     setCheckOut(nextOut);
     setPendingFrom(null);
     setShowDatePicker(false);
     setConflictAlternatives(null);
-    if (selectedProperty) {
-      setTotalAmount(String(Math.round(selectedProperty.nightlyRateTry * n)));
-    }
+    void applyQuoteFor(propertyId, checkIn, nextOut);
   }
 
   function handleRangeSelect(_range: DateRange | undefined, selectedDay: Date) {
@@ -142,15 +178,44 @@ export function QuickHoldDrawer({
     if (clicked > pendingFrom) {
       setCheckIn(pendingFrom);
       setCheckOut(clicked);
-      const n = Math.max(1, diffDays(pendingFrom, clicked));
-      if (selectedProperty) {
-        setTotalAmount(String(Math.round(selectedProperty.nightlyRateTry * n)));
-      }
+      void applyQuoteFor(propertyId, pendingFrom, clicked);
       setPendingFrom(null);
       setConflictAlternatives(null);
       setShowDatePicker(false);
     } else {
       setPendingFrom(clicked);
+    }
+  }
+
+  async function handleSubmitBlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    setError(null);
+    if (!propertyId) {
+      setError("Lütfen bir villa veya bungalov seçin.");
+      return;
+    }
+    if (checkOut <= checkIn) {
+      setError("Bitiş tarihi başlangıç tarihinden sonra olmalıdır.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await apiRequest("/api/proxy/blocks", {
+        method: "POST",
+        body: {
+          propertyId,
+          startDate: checkIn,
+          endDate: checkOut,
+          reason: blockReason.trim() || "Bakım / Özel kullanım",
+        },
+      });
+      await onCreated();
+      onOpenChange(false);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Tarih kapatılamadı.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -327,6 +392,17 @@ export function QuickHoldDrawer({
         </Button>
       </div>
     </div>
+  ) : drawerMode === "block" ? (
+    <Button
+      type="submit"
+      form="quick-block-form"
+      size="lg"
+      disabled={submitting || properties.length === 0}
+      className="w-full"
+    >
+      <Lock size={16} />
+      <span>{submitting ? "Kapatılıyor..." : "Tarihi Kapat"}</span>
+    </Button>
   ) : (
     <Button
       type="submit"
@@ -343,7 +419,13 @@ export function QuickHoldDrawer({
     <AppDrawer
       open={open}
       onOpenChange={onOpenChange}
-      title={createdRes ? "Ön Rezervasyon Oluşturuldu" : "Hızlı Ön Rezervasyon"}
+      title={
+        createdRes
+          ? "Ön Rezervasyon Oluşturuldu"
+          : drawerMode === "block"
+            ? "Tarihi Kapat"
+            : "Hızlı Ön Rezervasyon"
+      }
       subtitle={
         createdRes
           ? `${formatReservationCode(createdRes.publicToken)} · ${formatTrRange(createdRes.checkIn, createdRes.checkOut)}`
@@ -351,7 +433,137 @@ export function QuickHoldDrawer({
       }
       footer={drawerFooter}
     >
-      {createdRes ? (
+      {!createdRes && (
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#E7E5E4] bg-[#F5F5F4] p-1 mb-4">
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerMode("guest");
+              setError(null);
+            }}
+            className={`min-h-[38px] rounded-md text-xs font-bold cursor-pointer ${
+              drawerMode === "guest" ? "bg-white text-[#14532D] border border-[#E7E5E4]" : "text-[#57534E]"
+            }`}
+          >
+            Misafir
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerMode("block");
+              setError(null);
+            }}
+            className={`min-h-[38px] rounded-md text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer ${
+              drawerMode === "block" ? "bg-white text-[#1C1917] border border-[#E7E5E4]" : "text-[#57534E]"
+            }`}
+          >
+            <Lock size={13} />
+            <span>Tarihi Kapat</span>
+          </button>
+        </div>
+      )}
+
+      {!createdRes && drawerMode === "block" ? (
+        <form id="quick-block-form" onSubmit={handleSubmitBlock} className="space-y-4">
+          {error && (
+            <div role="alert" className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-900">
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="qb-property" className="block text-xs font-semibold text-[#57534E] mb-1">
+              Villa / Bungalov
+            </label>
+            <select
+              id="qb-property"
+              value={propertyId}
+              onChange={(e) => setPropertyId(e.target.value)}
+              className="w-full min-h-[46px] rounded-lg border border-[#D6D3D1] bg-white px-3 text-[16px] font-semibold text-[#1C1917]"
+            >
+              {properties.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} — {p.maxGuests} kişi
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-[#57534E] mb-1.5">
+              Gece sayısı · <span className="text-[#1C1917] tabular-nums">{formatTrRange(checkIn, checkOut)}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {[1, 2, 3].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => handleSelectNights(n)}
+                  className={`min-h-[44px] rounded-lg border text-xs font-bold cursor-pointer ${
+                    !showDatePicker && nights === n
+                      ? "bg-[#1C1917] border-[#1C1917] text-white"
+                      : "bg-white border-[#D6D3D1] text-[#1C1917]"
+                  }`}
+                >
+                  {n} Gece
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingFrom(null);
+                  setShowDatePicker((prev) => !prev);
+                }}
+                className="min-h-[44px] rounded-lg border border-[#D6D3D1] bg-white text-xs font-bold text-[#1C1917] inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <CalendarDays size={14} />
+                <span>Tarih</span>
+              </button>
+            </div>
+            {showDatePicker && (
+              <div className="mt-2 rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] p-2 flex justify-center overflow-x-auto">
+                <DayPicker
+                  mode="range"
+                  locale={tr}
+                  weekStartsOn={1}
+                  disabled={{ before: ymdToDate(todayIstanbul()) }}
+                  selected={
+                    pendingFrom
+                      ? { from: ymdToDate(pendingFrom), to: undefined }
+                      : { from: ymdToDate(checkIn), to: ymdToDate(checkOut) }
+                  }
+                  onSelect={handleRangeSelect}
+                />
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="qb-reason" className="block text-sm font-medium text-[#1C1917] mb-1">
+              Kapatma Sebebi
+            </label>
+            <Input
+              id="qb-reason"
+              maxLength={160}
+              value={blockReason}
+              onChange={(e) => setBlockReason(e.target.value)}
+              placeholder="Örn: Havuz bakımı, aile kullanımı"
+            />
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {["Bakım / Tadilat", "Kişisel Kullanım", "Havuz Temizliği"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setBlockReason(preset)}
+                  className="min-h-[30px] px-2.5 rounded-full border border-[#D6D3D1] bg-[#FAFAF9] text-[11px] font-semibold text-[#57534E] cursor-pointer"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+        </form>
+      ) : createdRes ? (
         <div className="space-y-4">
           <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B] p-4 flex items-start gap-3">
             <CheckCircle2 size={20} className="text-[#92400E] shrink-0 mt-0.5" />
@@ -467,12 +679,9 @@ export function QuickHoldDrawer({
               id="qh-property"
               value={propertyId}
               onChange={(e) => {
-                const nextProp = properties.find((p) => p.id === e.target.value) ?? null;
                 setPropertyId(e.target.value);
                 setConflictAlternatives(null);
-                if (nextProp) {
-                  setTotalAmount(String(Math.round(nextProp.nightlyRateTry * nights)));
-                }
+                void applyQuoteFor(e.target.value, checkIn, checkOut);
               }}
               className="w-full min-h-[46px] rounded-lg border border-[#D6D3D1] bg-white px-3 text-[16px] font-semibold text-[#1C1917] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
             >
@@ -612,6 +821,12 @@ export function QuickHoldDrawer({
                 />
               </div>
             </div>
+
+            {dynamicPriceApplied && (
+              <p className="text-[11px] font-semibold text-[#14532D]">
+                Hafta sonu veya özel tarih fiyatı otomatik uygulandı.
+              </p>
+            )}
 
             {validTotalForChips && (
               <div className="flex items-center gap-1.5">

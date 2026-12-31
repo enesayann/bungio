@@ -95,10 +95,10 @@ public class DashboardController {
         record MonthSums(BigDecimal bank, BigDecimal cash) {}
         MonthSums sums = jdbc.sql("""
                 SELECT COALESCE(SUM(CASE
-                           WHEN method IN ('IBAN', 'POS') THEN (CASE WHEN kind = 'REFUND' THEN -amount_try ELSE amount_try END)
+                           WHEN method IN ('IBAN', 'POS') THEN (CASE WHEN kind IN ('REFUND', 'REVERSAL') THEN -amount_try ELSE amount_try END)
                            ELSE 0.00 END), 0.00) AS bank_net,
                        COALESCE(SUM(CASE
-                           WHEN method = 'CASH' THEN (CASE WHEN kind = 'REFUND' THEN -amount_try ELSE amount_try END)
+                           WHEN method = 'CASH' THEN (CASE WHEN kind IN ('REFUND', 'REVERSAL') THEN -amount_try ELSE amount_try END)
                            ELSE 0.00 END), 0.00) AS cash_net
                   FROM payment_intents
                  WHERE tenant_id = :tid

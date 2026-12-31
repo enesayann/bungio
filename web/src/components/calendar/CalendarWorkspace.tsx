@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, LogOut, MessageCircle, Plus, Search, Undo2 } from "lucide-react";
+import { Building2, Lock, LogOut, MessageCircle, Plus, Search, Trash2, Undo2 } from "lucide-react";
+import { AppDrawer } from "@/components/ui/drawer";
 import { ApiClientError, apiRequest, generateIdempotencyKey } from "@/lib/api";
 import {
   addDays,
   addMonths,
+  diffDays,
+  formatTrRange,
   monthEndExclusiveYmd,
   monthStartYmd,
   parseYmd,
@@ -33,7 +36,9 @@ import type {
   AvailablePropertyOption,
   Business,
   CalendarResponse,
+  HousekeepingStatus,
   Property,
+  PropertyBlock,
   Reservation,
   TodayDashboardResponse,
 } from "@/lib/types";
@@ -84,6 +89,12 @@ export function CalendarWorkspace() {
     property: Property | null;
     key: number;
   } | null>(null);
+  const [blockCtx, setBlockCtx] = useState<{
+    block: PropertyBlock;
+    property: Property;
+  } | null>(null);
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [confirmDeleteBlock, setConfirmDeleteBlock] = useState(false);
 
   const getQueryWindow = useCallback(() => {
     // Always fetch 1 day before visible start so morning checkout-only stays on the first day appear cleanly
@@ -232,8 +243,41 @@ export function CalendarWorkspace() {
     router.refresh();
   }
 
+  async function handleHousekeepingChange(prop: Property, nextStatus: HousekeepingStatus) {
+    setError(null);
+    try {
+      await apiRequest(`/api/proxy/properties/${prop.id}/housekeeping`, {
+        method: "PATCH",
+        body: { status: nextStatus },
+      });
+      await fetchCalendar();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Temizlik durumu güncellenemedi.");
+    }
+  }
+
+  async function handleDeleteBlock() {
+    if (!blockCtx || blockBusy) return;
+    setBlockBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/proxy/blocks/${blockCtx.block.id}`, { method: "DELETE" });
+      setBlockCtx(null);
+      setConfirmDeleteBlock(false);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Kapama kaydı silinemedi.");
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
   const properties = calendar?.properties ?? [];
   const reservations = calendar?.reservations ?? [];
+  const blocks = calendar?.blocks ?? [];
+  const needsCleaningCount = properties.filter(
+    (p) => p.active && p.housekeepingStatus === "NEEDS_CLEANING"
+  ).length;
 
   function handleSelectFromVacancy(
     option: AvailablePropertyOption,
@@ -348,6 +392,7 @@ export function CalendarWorkspace() {
           <div className="flex-1 min-w-0">
             <TodaySummaryStrip
               dashboard={dashboard}
+              needsCleaningCount={needsCleaningCount}
               onOpenPendingHolds={() => setPendingHoldsOpen(true)}
             />
           </div>
@@ -412,6 +457,7 @@ export function CalendarWorkspace() {
                 dayCount={14}
                 properties={properties}
                 reservations={reservations}
+                blocks={blocks}
                 onShiftWindow={(delta) => setFromDate((prev) => addDays(prev, delta))}
                 onJumpToday={() => setFromDate(todayIstanbul())}
                 onTapEmptyCell={(prop, day) =>
@@ -420,6 +466,11 @@ export function CalendarWorkspace() {
                 onTapReservation={(res, prop) =>
                   setDetailCtx({ reservation: res, property: prop, key: Date.now() })
                 }
+                onTapBlock={(block, prop) => {
+                  setConfirmDeleteBlock(false);
+                  setBlockCtx({ block, property: prop });
+                }}
+                onHousekeepingChange={(prop, next) => void handleHousekeepingChange(prop, next)}
               />
             </div>
 
@@ -434,6 +485,7 @@ export function CalendarWorkspace() {
                 selectedPropertyId={mobilePropertyId}
                 properties={properties}
                 reservations={reservations}
+                blocks={blocks}
                 onSelectDate={setSelectedDate}
                 onShiftWeek={(delta) => {
                   setFromDate((prev) => addDays(prev, delta));
@@ -461,6 +513,11 @@ export function CalendarWorkspace() {
                 onOpenReservation={(res, prop) =>
                   setDetailCtx({ reservation: res, property: prop, key: Date.now() })
                 }
+                onTapBlock={(block, prop) => {
+                  setConfirmDeleteBlock(false);
+                  setBlockCtx({ block, property: prop });
+                }}
+                onHousekeepingChange={(prop, next) => void handleHousekeepingChange(prop, next)}
               />
             </div>
           </>
@@ -563,6 +620,77 @@ export function CalendarWorkspace() {
           }
         />
       )}
+
+      {/* Block Inspect / Delete Drawer */}
+      <AppDrawer
+        open={Boolean(blockCtx)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBlockCtx(null);
+            setConfirmDeleteBlock(false);
+          }
+        }}
+        title={blockCtx?.block.source === "ICAL" ? "Dış Takvim Kapaması" : "Tarih Kapaması"}
+        subtitle={
+          blockCtx
+            ? `${blockCtx.property.name} · ${formatTrRange(blockCtx.block.startDate, blockCtx.block.endDate)}`
+            : undefined
+        }
+        footer={
+          blockCtx && !confirmDeleteBlock ? (
+            <Button
+              variant="outline"
+              size="lg"
+              onClick={() => setConfirmDeleteBlock(true)}
+              className="w-full border-red-200 text-red-700 hover:bg-red-50"
+            >
+              <Trash2 size={16} />
+              <span>Tarihi Tekrar Aç</span>
+            </Button>
+          ) : blockCtx ? (
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant="outline"
+                size="lg"
+                disabled={blockBusy}
+                onClick={() => setConfirmDeleteBlock(false)}
+              >
+                Vazgeç
+              </Button>
+              <Button
+                variant="danger"
+                size="lg"
+                disabled={blockBusy}
+                onClick={() => void handleDeleteBlock()}
+              >
+                {blockBusy ? "Siliniyor..." : "Evet, Aç"}
+              </Button>
+            </div>
+          ) : null
+        }
+      >
+        {blockCtx && (
+          <div className="space-y-3 text-sm">
+            <div className="rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] p-3.5 space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#44403C]">
+                <Lock size={13} />
+                <span>{blockCtx.block.source === "ICAL" ? "Airbnb / Booking (iCal)" : "Bakım / Özel Kapama"}</span>
+              </div>
+              <div className="font-semibold text-[#1C1917]">{blockCtx.block.reason}</div>
+              <div className="text-xs text-[#57534E] tabular-nums">
+                {formatTrRange(blockCtx.block.startDate, blockCtx.block.endDate)} (
+                {Math.max(1, diffDays(blockCtx.block.startDate, blockCtx.block.endDate))} gece)
+              </div>
+            </div>
+            {blockCtx.block.source === "ICAL" && (
+              <p className="text-xs text-[#57534E] leading-relaxed">
+                Bu kayıt dış takvim bağlantısından geldi. Sadece buradan kaldırırsanız, karşı tarafta
+                hâlâ kapalıysa bir sonraki eşitlemede tekrar eklenir.
+              </p>
+            )}
+          </div>
+        )}
+      </AppDrawer>
 
       {/* Properties / Businesses Sheet */}
       <ManageEntitiesSheet

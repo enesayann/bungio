@@ -26,7 +26,11 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL(hasSession ? "/calendar" : "/login", request.url));
   }
 
-  if (pathname.startsWith("/calendar") || pathname.startsWith("/reservations")) {
+  if (
+    pathname.startsWith("/calendar") ||
+    pathname.startsWith("/reservations") ||
+    pathname.startsWith("/finance")
+  ) {
     if (!hasSession) {
       return NextResponse.redirect(new URL("/login", request.url));
     }
@@ -36,5 +40,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/login", "/calendar/:path*", "/reservations/:path*"],
+  matcher: ["/", "/login", "/calendar/:path*", "/reservations/:path*", "/finance/:path*"],
 };

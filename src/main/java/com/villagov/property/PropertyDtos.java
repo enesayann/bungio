@@ -26,7 +26,8 @@ public final class PropertyDtos {
             @DecimalMin("0.05") @DecimalMax("1.00") BigDecimal depositRatio,
             @Size(max = 2000) String description,
             @Size(max = 500) String coverImageUrl,
-            UUID businessId) {
+            UUID businessId,
+            @DecimalMin("100.00") BigDecimal weekendRateTry) {
 
         public CreatePropertyRequest(
                 String code,
@@ -35,7 +36,7 @@ public final class PropertyDtos {
                 int maxGuests,
                 BigDecimal nightlyRateTry,
                 BigDecimal depositRatio) {
-            this(code, name, district, maxGuests, nightlyRateTry, depositRatio, null, null, null);
+            this(code, name, district, maxGuests, nightlyRateTry, depositRatio, null, null, null, null);
         }
 
         public CreatePropertyRequest(
@@ -47,7 +48,20 @@ public final class PropertyDtos {
                 BigDecimal depositRatio,
                 String description,
                 String coverImageUrl) {
-            this(code, name, district, maxGuests, nightlyRateTry, depositRatio, description, coverImageUrl, null);
+            this(code, name, district, maxGuests, nightlyRateTry, depositRatio, description, coverImageUrl, null, null);
+        }
+
+        public CreatePropertyRequest(
+                String code,
+                String name,
+                String district,
+                int maxGuests,
+                BigDecimal nightlyRateTry,
+                BigDecimal depositRatio,
+                String description,
+                String coverImageUrl,
+                UUID businessId) {
+            this(code, name, district, maxGuests, nightlyRateTry, depositRatio, description, coverImageUrl, businessId, null);
         }
     }
 
@@ -60,7 +74,10 @@ public final class PropertyDtos {
             Boolean active,
             @Size(max = 2000) String description,
             @Size(max = 500) String coverImageUrl,
-            UUID businessId) {
+            UUID businessId,
+            @DecimalMin("100.00") BigDecimal weekendRateTry,
+            Boolean clearWeekendRate,
+            String housekeepingStatus) {
 
         public UpdatePropertyRequest(
                 String name,
@@ -69,7 +86,7 @@ public final class PropertyDtos {
                 BigDecimal nightlyRateTry,
                 BigDecimal depositRatio,
                 Boolean active) {
-            this(name, district, maxGuests, nightlyRateTry, depositRatio, active, null, null, null);
+            this(name, district, maxGuests, nightlyRateTry, depositRatio, active, null, null, null, null, null, null);
         }
 
         public UpdatePropertyRequest(
@@ -81,7 +98,20 @@ public final class PropertyDtos {
                 Boolean active,
                 String description,
                 String coverImageUrl) {
-            this(name, district, maxGuests, nightlyRateTry, depositRatio, active, description, coverImageUrl, null);
+            this(name, district, maxGuests, nightlyRateTry, depositRatio, active, description, coverImageUrl, null, null, null, null);
+        }
+
+        public UpdatePropertyRequest(
+                String name,
+                String district,
+                Integer maxGuests,
+                BigDecimal nightlyRateTry,
+                BigDecimal depositRatio,
+                Boolean active,
+                String description,
+                String coverImageUrl,
+                UUID businessId) {
+            this(name, district, maxGuests, nightlyRateTry, depositRatio, active, description, coverImageUrl, businessId, null, null, null);
         }
     }
 
@@ -99,7 +129,71 @@ public final class PropertyDtos {
             boolean active,
             String description,
             String coverImageUrl,
+            Instant createdAt,
+            BigDecimal weekendRateTry,
+            String housekeepingStatus,
+            String icalToken) {
+
+        public PropertyResponse(
+                UUID id,
+                UUID businessId,
+                String businessName,
+                String code,
+                String slug,
+                String name,
+                String district,
+                int maxGuests,
+                BigDecimal nightlyRateTry,
+                BigDecimal depositRatio,
+                boolean active,
+                String description,
+                String coverImageUrl,
+                Instant createdAt) {
+            this(
+                    id,
+                    businessId,
+                    businessName,
+                    code,
+                    slug,
+                    name,
+                    district,
+                    maxGuests,
+                    nightlyRateTry,
+                    depositRatio,
+                    active,
+                    description,
+                    coverImageUrl,
+                    createdAt,
+                    null,
+                    "READY",
+                    null);
+        }
+    }
+
+    public record HousekeepingUpdateRequest(@NotBlank String status) {}
+
+    public record CreatePriceOverrideRequest(
+            @NotNull LocalDate startDate,
+            @NotNull LocalDate endDate,
+            @NotNull @DecimalMin("1.00") BigDecimal nightlyRateTry,
+            @Size(max = 80) String label) {}
+
+    public record PriceOverrideResponse(
+            UUID id,
+            UUID propertyId,
+            LocalDate startDate,
+            LocalDate endDate,
+            BigDecimal nightlyRateTry,
+            String label,
             Instant createdAt) {}
+
+    public record PriceQuoteResponse(
+            UUID propertyId,
+            LocalDate checkIn,
+            LocalDate checkOut,
+            long nights,
+            BigDecimal totalAmountTry,
+            boolean usesDynamicPricing) {}
 
     public record BookedRange(LocalDate checkIn, LocalDate checkOut, String status) {}
 

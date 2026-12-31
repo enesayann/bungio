@@ -4,5 +4,6 @@ public enum PaymentKind {
     PAYMENT,
     DEPOSIT,
     REMAINDER,
-    REFUND
+    REFUND,
+    REVERSAL
 }

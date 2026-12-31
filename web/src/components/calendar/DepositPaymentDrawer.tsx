@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { DayPicker, type DateRange } from "react-day-picker";
+import { tr } from "date-fns/locale";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowRightLeft,
   Banknote,
+  CalendarDays,
   Check,
   CheckCircle2,
   Clock,
@@ -15,6 +18,7 @@ import {
   MessageCircle,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import { AppDrawer } from "@/components/ui/drawer";
@@ -22,7 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ApiClientError, apiRequest, generateIdempotencyKey, useStableIdempotencyKey } from "@/lib/api";
-import { formatIstanbulTime, formatTrRange, todayIstanbul } from "@/lib/dates";
+import { dateToYmd, formatIstanbulTime, formatTrRange, todayIstanbul, ymdToDate } from "@/lib/dates";
 import { clearExpectedDeposit, readExpectedDeposit } from "@/lib/deposit-cache";
 import { formatTry, methodLabelTr } from "@/lib/format";
 import {
@@ -109,8 +113,13 @@ export function DepositPaymentDrawer({
   const [loadingMove, setLoadingMove] = useState(false);
 
   // Secondary management panels
-  const [secPanel, setSecPanel] = useState<"none" | "total" | "cancel">("none");
+  const [secPanel, setSecPanel] = useState<"none" | "total" | "reschedule" | "cancel">("none");
   const [newTotal, setNewTotal] = useState("");
+  const [reschedIn, setReschedIn] = useState("");
+  const [reschedOut, setReschedOut] = useState("");
+  const [reschedPendingFrom, setReschedPendingFrom] = useState<string | null>(null);
+  const [reschedTotal, setReschedTotal] = useState("");
+  const [confirmReverseId, setConfirmReverseId] = useState<string | null>(null);
   const [cancelPreview, setCancelPreview] = useState<CancelPreviewResponse | null>(null);
   const [refundOverride, setRefundOverride] = useState("");
 
@@ -132,6 +141,9 @@ export function DepositPaymentDrawer({
             : d.reservation.remainingAmountTry;
         setAmountInput(prefill > 0 ? String(Number(prefill.toFixed(2))) : "");
         setNewTotal(String(Number(d.reservation.totalAmountTry.toFixed(2))));
+        setReschedIn(d.reservation.checkIn);
+        setReschedOut(d.reservation.checkOut);
+        setReschedTotal(String(Number(d.reservation.totalAmountTry.toFixed(2))));
       })
       .catch((err) => {
         if (!active) return;
@@ -156,6 +168,9 @@ export function DepositPaymentDrawer({
           : ""
       );
       setNewTotal(String(Number(fresh.reservation.totalAmountTry.toFixed(2))));
+      setReschedIn(fresh.reservation.checkIn);
+      setReschedOut(fresh.reservation.checkOut);
+      setReschedTotal(String(Number(fresh.reservation.totalAmountTry.toFixed(2))));
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Yenileme başarısız.");
     }
@@ -179,6 +194,12 @@ export function DepositPaymentDrawer({
     Boolean(current) &&
     !hasUnknown &&
     (current!.status === "HOLD" || current!.status === "CONFIRMED");
+  const canReschedule =
+    Boolean(current) &&
+    !hasUnknown &&
+    (current!.status === "HOLD" ||
+      current!.status === "CONFIRMED" ||
+      current!.status === "PAID_IN_FULL");
   const canMove =
     Boolean(current) &&
     Boolean(onMoved) &&
@@ -310,6 +331,77 @@ export function DepositPaymentDrawer({
       await onChanged();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Toplam güncellenemedi.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleReschedRangeSelect(_range: DateRange | undefined, selectedDay: Date) {
+    const clicked = dateToYmd(selectedDay);
+    if (!reschedPendingFrom) {
+      setReschedPendingFrom(clicked);
+      return;
+    }
+    if (clicked > reschedPendingFrom) {
+      setReschedIn(reschedPendingFrom);
+      setReschedOut(clicked);
+      setReschedPendingFrom(null);
+    } else {
+      setReschedPendingFrom(clicked);
+    }
+  }
+
+  async function handleConfirmReschedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!current || busy) return;
+    setError(null);
+    if (!reschedIn || !reschedOut || reschedOut <= reschedIn) {
+      setError("Çıkış tarihi giriş tarihinden sonra olmalıdır.");
+      return;
+    }
+    const parsed = Number(reschedTotal.replace(",", "."));
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setError("Geçerli bir yeni toplam tutar girin.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiRequest(`/api/proxy/reservations/${current.id}/reschedule`, {
+        method: "POST",
+        body: {
+          checkIn: reschedIn,
+          checkOut: reschedOut,
+          newTotalAmountTry: Number(parsed.toFixed(2)),
+        },
+        idempotencyKey: generateIdempotencyKey("resched"),
+      });
+      setSecPanel("none");
+      setReschedPendingFrom(null);
+      await refreshDetail(current.id);
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Tarihler güncellenemedi.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleReversePayment(paymentId: string) {
+    if (!current || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/proxy/reservations/${current.id}/payments/${paymentId}/reverse`, {
+        method: "POST",
+        body: { reason: "Hatalı giriş düzeltmesi" },
+        idempotencyKey: generateIdempotencyKey("rev"),
+      });
+      setConfirmReverseId(null);
+      setLastPaidAmount(null);
+      await refreshDetail(current.id);
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Ödeme düzeltilemedi.");
     } finally {
       setBusy(false);
     }
@@ -502,6 +594,20 @@ export function DepositPaymentDrawer({
                   )}
                 </div>
 
+                {canReschedule && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReschedPendingFrom(null);
+                      setSecPanel(secPanel === "reschedule" ? "none" : "reschedule");
+                    }}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[#D6D3D1] bg-white hover:bg-[#F5F5F4] text-xs font-bold text-[#1C1917] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <CalendarDays size={13} />
+                    <span>{secPanel === "reschedule" ? "Kapat" : "Tarih Değiştir"}</span>
+                  </button>
+                )}
+
                 {canMove && (
                   <button
                     type="button"
@@ -513,6 +619,53 @@ export function DepositPaymentDrawer({
                   </button>
                 )}
               </div>
+
+              {/* Inline reschedule ("Tarih Değiştir") panel */}
+              {secPanel === "reschedule" && (
+                <form
+                  onSubmit={handleConfirmReschedule}
+                  className="pt-2 border-t border-[#E7E5E4] space-y-2.5"
+                >
+                  <div className="text-[11px] font-semibold text-[#57534E]">
+                    {reschedPendingFrom
+                      ? "Şimdi yeni çıkış tarihini seçin"
+                      : `Mevcut: ${formatTrRange(reschedIn || current.checkIn, reschedOut || current.checkOut)}`}
+                  </div>
+                  <div className="flex justify-center overflow-x-auto rounded-lg border border-[#E7E5E4] bg-white p-1">
+                    <DayPicker
+                      mode="range"
+                      locale={tr}
+                      weekStartsOn={1}
+                      disabled={{ before: ymdToDate(todayIstanbul()) }}
+                      selected={
+                        reschedPendingFrom
+                          ? { from: ymdToDate(reschedPendingFrom), to: undefined }
+                          : {
+                              from: ymdToDate(reschedIn || current.checkIn),
+                              to: ymdToDate(reschedOut || current.checkOut),
+                            }
+                      }
+                      onSelect={handleReschedRangeSelect}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="dp-resched-total" className="block text-[11px] font-semibold text-[#57534E] mb-1">
+                      Yeni Toplam Tutar (en az {formatTry(current.paidAmountTry)})
+                    </label>
+                    <Input
+                      id="dp-resched-total"
+                      type="text"
+                      inputMode="decimal"
+                      value={reschedTotal}
+                      onChange={(e) => setReschedTotal(e.target.value)}
+                      className="font-bold tabular-nums"
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={busy} className="w-full min-h-[42px]">
+                    {busy ? "Kaydediliyor..." : "Yeni Tarihleri Kaydet"}
+                  </Button>
+                </form>
+              )}
 
               {/* Inline available villas list for one-tap move */}
               {moveOpen && (
@@ -808,25 +961,97 @@ export function DepositPaymentDrawer({
               <ul className="space-y-1.5">
                 {payments.map((p) => {
                   const ps = PAYMENT_STATUS_STYLES[p.status];
+                  const isReversal = p.kind === "REVERSAL";
+                  const isRefund = p.kind === "REFUND";
+                  const isReversed =
+                    !isReversal &&
+                    !isRefund &&
+                    payments.some((x) => x.kind === "REVERSAL" && x.reversedIntentId === p.id);
+                  const canReverse =
+                    !isCancelled &&
+                    !isExpired &&
+                    !hasUnknown &&
+                    !isReversal &&
+                    !isRefund &&
+                    p.status === "SUCCEEDED" &&
+                    !isReversed;
+
                   return (
                     <li
                       key={p.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[#E7E5E4] bg-[#FAFAF9] px-3 py-2 text-xs"
+                      className="rounded-lg border border-[#E7E5E4] bg-[#FAFAF9] px-3 py-2 text-xs space-y-2"
                     >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[#1C1917]">
-                          {p.kind === "REFUND" ? "İade" : "Ödeme"} · {methodLabelTr(p.method)}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#1C1917]">
+                            {isRefund
+                              ? "İade"
+                              : isReversal
+                                ? "Ters Kayıt (Düzeltme)"
+                                : "Ödeme"}{" "}
+                            · {methodLabelTr(p.method)}
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            <Badge className={ps.className}>{ps.shortLabel}</Badge>
+                            {isReversed && (
+                              <span className="rounded-full bg-[#F5F5F4] border border-[#D6D3D1] px-2 py-0.5 text-[10px] font-semibold text-[#57534E]">
+                                Düzeltildi
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <Badge className={`${ps.className} mt-1`}>{ps.shortLabel}</Badge>
+
+                        <div className="text-right shrink-0 space-y-1">
+                          <div
+                            className={`font-bold tabular-nums ${
+                              isRefund || isReversal
+                                ? "text-red-700"
+                                : isReversed
+                                  ? "text-[#78716C] line-through"
+                                  : "text-[#14532D]"
+                            }`}
+                          >
+                            {isRefund || isReversal ? "-" : "+"}
+                            {formatTry(p.amountTry)}
+                          </div>
+                          {canReverse && confirmReverseId !== p.id && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmReverseId(p.id)}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-[#78716C] hover:text-red-700 cursor-pointer"
+                            >
+                              <RotateCcw size={11} />
+                              <span>Düzelt</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <span
-                        className={`font-bold tabular-nums ${
-                          p.kind === "REFUND" ? "text-red-700" : "text-[#14532D]"
-                        }`}
-                      >
-                        {p.kind === "REFUND" ? "-" : "+"}
-                        {formatTry(p.amountTry)}
-                      </span>
+
+                      {confirmReverseId === p.id && (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E7E5E4]">
+                          <span className="text-[11px] font-semibold text-red-900">
+                            Ters kayıt oluşturulsun mu?
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReverseId(null)}
+                              className="min-h-[30px] px-2 rounded border border-[#D6D3D1] bg-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Hayır
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleReversePayment(p.id)}
+                              className="min-h-[30px] px-2 rounded bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Evet, Düzelt
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </li>
                   );
                 })}

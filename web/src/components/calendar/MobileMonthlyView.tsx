@@ -14,7 +14,7 @@ import { formatTry } from "@/lib/format";
 import { RESERVATION_STATUS_STYLES } from "@/lib/status";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { Property, Reservation } from "@/lib/types";
+import type { Property, PropertyBlock, Reservation } from "@/lib/types";
 
 const WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 
@@ -36,10 +36,12 @@ interface MobileMonthlyViewProps {
   properties: Property[];
   selectedPropertyId: string;
   reservations: Reservation[];
+  blocks?: PropertyBlock[];
   onSelectProperty: (id: string) => void;
   onShiftMonth: (delta: number) => void;
   onOpenQuickHold: (property: Property, day: string, suggestedCheckOut?: string) => void;
   onOpenReservation: (reservation: Reservation, property: Property) => void;
+  onTapBlock?: (block: PropertyBlock, property: Property) => void;
 }
 
 export function MobileMonthlyView({
@@ -48,10 +50,12 @@ export function MobileMonthlyView({
   properties,
   selectedPropertyId,
   reservations,
+  blocks = [],
   onSelectProperty,
   onShiftMonth,
   onOpenQuickHold,
   onOpenReservation,
+  onTapBlock,
 }: MobileMonthlyViewProps) {
   const activeProp = properties.find((p) => p.id === selectedPropertyId) ?? properties[0] ?? null;
   const grid = getMonthGrid(year, month);
@@ -73,6 +77,16 @@ export function MobileMonthlyView({
     : [];
 
   const monthStays = gridReservations.filter((r) => r.checkOut > monthStart);
+  const gridBlocks = activeProp
+    ? blocks
+        .filter(
+          (b) =>
+            b.propertyId === activeProp.id &&
+            b.endDate > monthStart &&
+            b.startDate < monthEnd
+        )
+        .sort((a, b) => a.startDate.localeCompare(b.startDate))
+    : [];
 
   return (
     <div className="space-y-3">
@@ -145,10 +159,14 @@ export function MobileMonthlyView({
 
               const staying =
                 gridReservations.find((r) => r.checkIn <= day && day < r.checkOut) ?? null;
+              const blocking =
+                !staying
+                  ? (gridBlocks.find((b) => b.startDate <= day && day < b.endDate) ?? null)
+                  : null;
               const departing = gridReservations.find((r) => r.checkOut === day) ?? null;
               const dayNum = Number(day.split("-")[2]);
               const isTd = day === today;
-              const isCheckoutOnly = Boolean(departing && !staying);
+              const isCheckoutOnly = Boolean(departing && !staying && !blocking);
               const isBookable = activeProp.active && day >= today;
 
               return (
@@ -158,23 +176,29 @@ export function MobileMonthlyView({
                   onClick={() => {
                     if (staying) {
                       onOpenReservation(staying, activeProp);
+                    } else if (blocking) {
+                      onTapBlock?.(blocking, activeProp);
                     } else if (isCheckoutOnly && departing && !isBookable) {
                       onOpenReservation(departing, activeProp);
                     } else if (isBookable) {
                       onOpenQuickHold(activeProp, day);
                     }
                   }}
-                  disabled={!staying && !isBookable && !isCheckoutOnly}
+                  disabled={!staying && !blocking && !isBookable && !isCheckoutOnly}
                   aria-label={`${activeProp.name} ${day}${activeProp.active ? "" : " pasif"}`}
                   className={cn(
                     "relative h-[52px] border-b border-r border-[#E7E5E4] p-1 flex flex-col items-center justify-between text-center overflow-hidden focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#14532D]",
                     staying
                       ? cn(DAY_BG[staying.status], "cursor-pointer")
-                      : !activeProp.active
-                        ? "bg-[#F5F5F4] text-[#78716C] cursor-default"
-                        : day < today
-                          ? "bg-[#FAFAF9] text-[#78716C] cursor-default"
-                          : "bg-white text-[#1C1917] cursor-pointer",
+                      : blocking
+                        ? blocking.source === "ICAL"
+                          ? "bg-[#F3E8FF] text-[#6B21A8] border-[#C084FC] cursor-pointer"
+                          : "bg-[#E7E5E4] text-[#44403C] border-[#A8A29E] cursor-pointer"
+                        : !activeProp.active
+                          ? "bg-[#F5F5F4] text-[#78716C] cursor-default"
+                          : day < today
+                            ? "bg-[#FAFAF9] text-[#78716C] cursor-default"
+                            : "bg-white text-[#1C1917] cursor-pointer",
                     isTd && "ring-2 ring-inset ring-[#14532D]"
                   )}
                 >
@@ -201,9 +225,13 @@ export function MobileMonthlyView({
                         : staying.status === "PAID_IN_FULL"
                           ? "Tam"
                           : "Dolu"
-                      : isCheckoutOnly
-                        ? "Çıkış"
-                        : ""}
+                      : blocking
+                        ? blocking.source === "ICAL"
+                          ? "Dış"
+                          : "Kapalı"
+                        : isCheckoutOnly
+                          ? "Çıkış"
+                          : ""}
                   </span>
                 </button>
               );
