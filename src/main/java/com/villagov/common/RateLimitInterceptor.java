@@ -72,7 +72,10 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         String key;
         int limit;
 
-        if ("/api/v1/auth/login".equals(path) || "/api/v1/auth/register".equals(path)) {
+        if ("/api/v1/auth/login".equals(path)
+                || "/api/v1/auth/register".equals(path)
+                || "/api/v1/auth/google".equals(path)
+                || "/api/v1/auth/refresh".equals(path)) {
             key = "auth:" + clientIp;
             limit = authRpm;
         } else if (path.startsWith("/api/v1/public/")) {

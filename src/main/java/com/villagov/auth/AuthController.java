@@ -3,9 +3,12 @@ package com.villagov.auth;
 import com.villagov.auth.AuthDtos.AuthResponse;
 import com.villagov.auth.AuthDtos.ChangePasswordRequest;
 import com.villagov.auth.AuthDtos.CreateOrAssignOwnerRequest;
+import com.villagov.auth.AuthDtos.GoogleLoginRequest;
+import com.villagov.auth.AuthDtos.GoogleLoginResponse;
 import com.villagov.auth.AuthDtos.LoginRequest;
 import com.villagov.auth.AuthDtos.MeResponse;
 import com.villagov.auth.AuthDtos.OwnerSummary;
+import com.villagov.auth.AuthDtos.RefreshTokenRequest;
 import com.villagov.auth.AuthDtos.RegisterOperatorRequest;
 import com.villagov.auth.AuthDtos.TenantProfile;
 import com.villagov.auth.AuthDtos.UpdateTenantRequest;
@@ -43,6 +46,22 @@ public class AuthController {
     @PostMapping("/auth/login")
     public AuthResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
+    }
+
+    @PostMapping("/auth/google")
+    public GoogleLoginResponse googleLogin(@Valid @RequestBody GoogleLoginRequest request) {
+        return authService.googleLogin(request);
+    }
+
+    @PostMapping("/auth/refresh")
+    public AuthResponse refresh(@Valid @RequestBody RefreshTokenRequest request) {
+        return authService.refresh(request.refreshToken());
+    }
+
+    @PostMapping("/auth/logout")
+    public Map<String, String> logout(@RequestBody(required = false) RefreshTokenRequest request) {
+        authService.logout(request != null ? request.refreshToken() : null);
+        return Map.of("status", "LOGGED_OUT");
     }
 
     @GetMapping("/auth/me")

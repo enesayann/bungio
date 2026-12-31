@@ -1,8 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import { Clock, MessageCircle } from "lucide-react";
 import { AppDrawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
+import { ApiClientError, apiRequest } from "@/lib/api";
 import { formatIstanbulTime, formatTrRange } from "@/lib/dates";
 import { formatTry } from "@/lib/format";
 import { buildHoldReminderMessage, buildWaMeHref } from "@/lib/whatsapp";
@@ -14,6 +16,7 @@ interface PendingHoldsDrawerProps {
   holds: Reservation[];
   properties: Property[];
   onOpenPayment: (reservation: Reservation, property: Property | null) => void;
+  onChanged?: () => Promise<void>;
 }
 
 export function PendingHoldsDrawer({
@@ -22,7 +25,30 @@ export function PendingHoldsDrawer({
   holds,
   properties,
   onOpenPayment,
+  onChanged,
 }: PendingHoldsDrawerProps) {
+  const [extendingId, setExtendingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleExtend(resId: string) {
+    if (extendingId) return;
+    setExtendingId(resId);
+    setError(null);
+    try {
+      await apiRequest(`/api/proxy/reservations/${resId}/extend-hold`, {
+        method: "POST",
+        body: { extendMinutes: 120 },
+      });
+      if (onChanged) {
+        await onChanged();
+      }
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Süre uzatılamadı.");
+    } finally {
+      setExtendingId(null);
+    }
+  }
+
   return (
     <AppDrawer
       open={open}
@@ -34,6 +60,15 @@ export function PendingHoldsDrawer({
           : "Şu an bekleyen ön rezervasyon yok"
       }
     >
+      {error && (
+        <div
+          role="alert"
+          className="mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
+        >
+          {error}
+        </div>
+      )}
+
       {holds.length === 0 ? (
         <div className="py-10 text-center text-sm text-[#57534E]">
           Tüm tarihler temiz — kapora bekleyen kayıt yok.
@@ -53,6 +88,7 @@ export function PendingHoldsDrawer({
                 holdDeadlineTime: deadlineTime || null,
               })
             );
+            const isExtending = extendingId === res.id;
 
             return (
               <li
@@ -74,9 +110,19 @@ export function PendingHoldsDrawer({
                 </div>
 
                 {deadlineTime && (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#92400E] tabular-nums">
-                    <Clock size={13} />
-                    <span>{deadlineTime}&apos;ye kadar tutuluyor</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#92400E] tabular-nums">
+                      <Clock size={13} />
+                      <span>{deadlineTime}&apos;ye kadar tutuluyor</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(extendingId)}
+                      onClick={() => void handleExtend(res.id)}
+                      className="min-h-[32px] px-2.5 rounded-lg border border-[#F59E0B] bg-white hover:bg-[#FEF3C7] text-[11px] font-bold text-[#92400E] disabled:opacity-50 cursor-pointer"
+                    >
+                      {isExtending ? "Uzatılıyor..." : "+2 Saat Uzat"}
+                    </button>
                   </div>
                 )}
 

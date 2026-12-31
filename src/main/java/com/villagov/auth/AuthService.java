@@ -3,6 +3,8 @@ package com.villagov.auth;
 import com.villagov.auth.AuthDtos.AuthResponse;
 import com.villagov.auth.AuthDtos.ChangePasswordRequest;
 import com.villagov.auth.AuthDtos.CreateOrAssignOwnerRequest;
+import com.villagov.auth.AuthDtos.GoogleLoginRequest;
+import com.villagov.auth.AuthDtos.GoogleLoginResponse;
 import com.villagov.auth.AuthDtos.LoginRequest;
 import com.villagov.auth.AuthDtos.MeResponse;
 import com.villagov.auth.AuthDtos.OwnerSummary;
@@ -10,19 +12,27 @@ import com.villagov.auth.AuthDtos.RegisterOperatorRequest;
 import com.villagov.auth.AuthDtos.TenantProfile;
 import com.villagov.auth.AuthDtos.UpdateTenantRequest;
 import com.villagov.auth.AuthDtos.UserProfile;
+import com.villagov.auth.GoogleTokenVerifier.VerifiedGoogleUser;
 import com.villagov.auth.JwtService.IssuedToken;
 import com.villagov.business.BusinessService;
 import com.villagov.common.ApiException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.Timestamp;
 import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -42,12 +52,17 @@ public class AuthService {
             boolean active,
             int tokenVersion) {}
 
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final Base64.Encoder B64_URL_ENC = Base64.getUrlEncoder().withoutPadding();
+
     private final JdbcClient jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final TokenStateService tokenStateService;
     private final BusinessService businessService;
+    private final GoogleTokenVerifier googleTokenVerifier;
     private final Clock clock;
+    private final long refreshTtlDays;
 
     public AuthService(
             JdbcClient jdbc,
@@ -55,13 +70,17 @@ public class AuthService {
             JwtService jwtService,
             TokenStateService tokenStateService,
             BusinessService businessService,
-            Clock clock) {
+            GoogleTokenVerifier googleTokenVerifier,
+            Clock clock,
+            @Value("${villagov.auth.refresh-ttl-days:30}") long refreshTtlDays) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.tokenStateService = tokenStateService;
         this.businessService = businessService;
+        this.googleTokenVerifier = googleTokenVerifier;
         this.clock = clock;
+        this.refreshTtlDays = refreshTtlDays;
     }
 
     @Transactional
@@ -111,14 +130,10 @@ public class AuthService {
                 .update();
 
         AuthPrincipal principal = new AuthPrincipal(userId, tenantId, email, fullName, UserRole.OPERATOR, 1);
-        IssuedToken issued = jwtService.issue(principal);
-        return new AuthResponse(
-                issued.token(),
-                issued.expiresAt(),
-                new UserProfile(userId, tenantId, email, fullName, UserRole.OPERATOR),
-                getTenantById(tenantId));
+        return issueAuthSession(principal, now);
     }
 
+    @Transactional
     public AuthResponse login(LoginRequest req) {
         String identifier = req.email() == null ? "" : req.email().trim();
         UserRow user;
@@ -150,12 +165,194 @@ public class AuthService {
 
         AuthPrincipal principal = new AuthPrincipal(
                 user.id(), user.tenantId(), user.email(), user.fullName(), user.role(), user.tokenVersion());
-        IssuedToken issued = jwtService.issue(principal);
-        return new AuthResponse(
-                issued.token(),
-                issued.expiresAt(),
-                new UserProfile(user.id(), user.tenantId(), user.email(), user.fullName(), user.role()),
-                getTenantById(user.tenantId()));
+        return issueAuthSession(principal, clock.instant());
+    }
+
+    @Transactional(noRollbackFor = ApiException.class)
+    public AuthResponse refresh(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Missing refresh token.");
+        }
+        Instant now = clock.instant();
+        String tokenHash = sha256Hex(rawRefreshToken.trim());
+
+        record RefreshRow(UUID id, UUID userId, Instant expiresAt, Instant revokedAt) {}
+
+        RefreshRow row = jdbc.sql("""
+                SELECT id, user_id, expires_at, revoked_at
+                  FROM refresh_tokens
+                 WHERE token_hash = :hash
+                 FOR UPDATE
+                """)
+                .param("hash", tokenHash)
+                .query((rs, rowNum) -> {
+                    Timestamp revoked = rs.getTimestamp("revoked_at");
+                    return new RefreshRow(
+                            rs.getObject("id", UUID.class),
+                            rs.getObject("user_id", UUID.class),
+                            rs.getTimestamp("expires_at").toInstant(),
+                            revoked != null ? revoked.toInstant() : null);
+                })
+                .optional()
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Invalid refresh token."));
+
+        // Replay detection: reusing an already revoked token invalidates all active tokens for that user.
+        if (row.revokedAt() != null) {
+            revokeAllRefreshTokensForUser(row.userId(), now);
+            throw new ApiException(
+                    HttpStatus.UNAUTHORIZED,
+                    "INVALID_REFRESH_TOKEN",
+                    "Refresh token has already been used. Please sign in again.");
+        }
+        if (!row.expiresAt().isAfter(now)) {
+            jdbc.sql("UPDATE refresh_tokens SET revoked_at = :now WHERE id = :id")
+                    .param("now", Timestamp.from(now))
+                    .param("id", row.id())
+                    .update();
+            throw new ApiException(
+                    HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Refresh token has expired.");
+        }
+
+        UserRow user = findUserById(row.userId())
+                .filter(UserRow::active)
+                .orElseThrow(() -> {
+                    revokeAllRefreshTokensForUser(row.userId(), now);
+                    return new ApiException(
+                            HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "User account is inactive.");
+                });
+
+        jdbc.sql("UPDATE refresh_tokens SET revoked_at = :now WHERE id = :id")
+                .param("now", Timestamp.from(now))
+                .param("id", row.id())
+                .update();
+
+        AuthPrincipal principal = new AuthPrincipal(
+                user.id(), user.tenantId(), user.email(), user.fullName(), user.role(), user.tokenVersion());
+        return issueAuthSession(principal, now);
+    }
+
+    @Transactional
+    public void logout(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            return;
+        }
+        String tokenHash = sha256Hex(rawRefreshToken.trim());
+        jdbc.sql("""
+                UPDATE refresh_tokens
+                   SET revoked_at = :now
+                 WHERE token_hash = :hash
+                   AND revoked_at IS NULL
+                """)
+                .param("now", Timestamp.from(clock.instant()))
+                .param("hash", tokenHash)
+                .update();
+    }
+
+    @Transactional
+    public GoogleLoginResponse googleLogin(GoogleLoginRequest req) {
+        VerifiedGoogleUser googleUser = googleTokenVerifier.verify(req.idToken());
+        String email = normalizeEmail(googleUser.email());
+        Instant now = clock.instant();
+
+        // 1. Existing linked Google identity
+        UUID linkedUserId = jdbc.sql("""
+                SELECT user_id
+                  FROM user_oauth_identities
+                 WHERE provider = 'GOOGLE'
+                   AND provider_subject = :sub
+                """)
+                .param("sub", googleUser.subject())
+                .query(UUID.class)
+                .optional()
+                .orElse(null);
+
+        if (linkedUserId != null) {
+            UserRow user = findUserById(linkedUserId)
+                    .orElseThrow(() -> new ApiException(
+                            HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Account not found."));
+            requireActiveOperator(user);
+            AuthPrincipal principal = new AuthPrincipal(
+                    user.id(), user.tenantId(), user.email(), user.fullName(), user.role(), user.tokenVersion());
+            return new GoogleLoginResponse(false, email, googleUser.fullName(), issueAuthSession(principal, now));
+        }
+
+        // 2. Existing user matching verified Google email -> auto-link
+        UserRow existingByEmail = findUserByEmail(email).orElse(null);
+        if (existingByEmail != null) {
+            requireActiveOperator(existingByEmail);
+            jdbc.sql("""
+                    INSERT INTO user_oauth_identities (id, user_id, provider, provider_subject, email, created_at)
+                    VALUES (:id, :userId, 'GOOGLE', :sub, :email, :now)
+                    ON CONFLICT (user_id, provider) DO NOTHING
+                    """)
+                    .param("id", UUID.randomUUID())
+                    .param("userId", existingByEmail.id())
+                    .param("sub", googleUser.subject())
+                    .param("email", email)
+                    .param("now", Timestamp.from(now))
+                    .update();
+            AuthPrincipal principal = new AuthPrincipal(
+                    existingByEmail.id(),
+                    existingByEmail.tenantId(),
+                    existingByEmail.email(),
+                    existingByEmail.fullName(),
+                    existingByEmail.role(),
+                    existingByEmail.tokenVersion());
+            return new GoogleLoginResponse(false, email, googleUser.fullName(), issueAuthSession(principal, now));
+        }
+
+        // 3. New operator account -> ask for businessName in one step before creating tenant
+        String businessName = trimOrNull(req.businessName());
+        if (businessName == null) {
+            return new GoogleLoginResponse(true, email, googleUser.fullName(), null);
+        }
+
+        UUID tenantId = UUID.randomUUID();
+        String slug = uniqueTenantSlug(businessName, tenantId);
+        String wa = trimOrNull(req.whatsappPhone());
+
+        jdbc.sql("""
+                INSERT INTO tenants (id, name, slug, whatsapp_phone, created_at)
+                VALUES (:id, :name, :slug, :wa, :now)
+                """)
+                .param("id", tenantId)
+                .param("name", businessName)
+                .param("slug", slug)
+                .param("wa", wa)
+                .param("now", Timestamp.from(now))
+                .update();
+
+        businessService.createDefaultForTenant(tenantId, businessName, wa, null, null, now);
+
+        UUID userId = UUID.randomUUID();
+        String randomPassword = B64_URL_ENC.encodeToString(randomBytes(32));
+        jdbc.sql("""
+                INSERT INTO users (id, tenant_id, email, password_hash, full_name, role, active, created_at)
+                VALUES (:id, :tenantId, :email, :hash, :fullName, 'OPERATOR', TRUE, :now)
+                """)
+                .param("id", userId)
+                .param("tenantId", tenantId)
+                .param("email", email)
+                .param("hash", passwordEncoder.encode(randomPassword))
+                .param("fullName", googleUser.fullName())
+                .param("now", Timestamp.from(now))
+                .update();
+
+        jdbc.sql("""
+                INSERT INTO user_oauth_identities (id, user_id, provider, provider_subject, email, created_at)
+                VALUES (:id, :userId, 'GOOGLE', :sub, :email, :now)
+                """)
+                .param("id", UUID.randomUUID())
+                .param("userId", userId)
+                .param("sub", googleUser.subject())
+                .param("email", email)
+                .param("now", Timestamp.from(now))
+                .update();
+
+        AuthPrincipal principal = new AuthPrincipal(
+                userId, tenantId, email, googleUser.fullName(), UserRole.OPERATOR, 1);
+        return new GoogleLoginResponse(false, email, googleUser.fullName(), issueAuthSession(principal, now));
     }
 
     public MeResponse me() {
@@ -180,6 +377,7 @@ public class AuthService {
                 .param("hash", passwordEncoder.encode(req.newPassword()))
                 .param("id", p.userId())
                 .update();
+        revokeAllRefreshTokensForUser(p.userId(), clock.instant());
         tokenStateService.evictAfterCommit(p.userId());
     }
 
@@ -451,5 +649,72 @@ public class AuthService {
             return null;
         }
         return val.trim();
+    }
+
+    private AuthResponse issueAuthSession(AuthPrincipal principal, Instant now) {
+        IssuedToken issued = jwtService.issue(principal);
+        String rawRefreshToken = B64_URL_ENC.encodeToString(randomBytes(32));
+        String refreshHash = sha256Hex(rawRefreshToken);
+        Instant refreshExpiresAt = now.plus(refreshTtlDays, ChronoUnit.DAYS);
+        jdbc.sql("""
+                INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at)
+                VALUES (:id, :userId, :hash, :expiresAt, :now)
+                """)
+                .param("id", UUID.randomUUID())
+                .param("userId", principal.userId())
+                .param("hash", refreshHash)
+                .param("expiresAt", Timestamp.from(refreshExpiresAt))
+                .param("now", Timestamp.from(now))
+                .update();
+        return new AuthResponse(
+                issued.token(),
+                issued.expiresAt(),
+                rawRefreshToken,
+                new UserProfile(
+                        principal.userId(),
+                        principal.tenantId(),
+                        principal.email(),
+                        principal.fullName(),
+                        principal.role()),
+                getTenantById(principal.tenantId()));
+    }
+
+    private void revokeAllRefreshTokensForUser(UUID userId, Instant now) {
+        jdbc.sql("""
+                UPDATE refresh_tokens
+                   SET revoked_at = :now
+                 WHERE user_id = :userId
+                   AND revoked_at IS NULL
+                """)
+                .param("now", Timestamp.from(now))
+                .param("userId", userId)
+                .update();
+    }
+
+    private static void requireActiveOperator(UserRow user) {
+        if (!user.active()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Account is inactive.");
+        }
+        if (user.role() != UserRole.OPERATOR) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    "INSUFFICIENT_ROLE",
+                    "Google Sign-In is only available for operator accounts.");
+        }
+    }
+
+    private static byte[] randomBytes(int length) {
+        byte[] bytes = new byte[length];
+        SECURE_RANDOM.nextBytes(bytes);
+        return bytes;
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
     }
 }

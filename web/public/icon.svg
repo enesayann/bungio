@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="108" fill="#14532D"/>
+  <!-- Minimalist geometric gable roof -->
+  <path d="M120 226 L256 118 L392 226" fill="none" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Crisp calendar house body -->
+  <rect x="148" y="218" width="216" height="178" rx="22" fill="#FFFFFF"/>
+  <!-- Top calendar bar -->
+  <rect x="148" y="218" width="216" height="44" rx="16" fill="#DCFCE7"/>
+  <rect x="148" y="246" width="216" height="16" fill="#DCFCE7"/>
+  <!-- Minimalist date grid dots -->
+  <rect x="184" y="286" width="38" height="32" rx="7" fill="#14532D"/>
+  <rect x="237" y="286" width="38" height="32" rx="7" fill="#86EFAC"/>
+  <rect x="290" y="286" width="38" height="32" rx="7" fill="#DBEAFE"/>
+  <rect x="184" y="334" width="38" height="32" rx="7" fill="#FEF3C7"/>
+  <rect x="237" y="334" width="91" height="32" rx="7" fill="#14532D"/>
+</svg>

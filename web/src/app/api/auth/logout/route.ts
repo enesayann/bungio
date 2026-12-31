@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { clearSessionCookie, verifySameOrigin } from "@/lib/server-proxy";
+import {
+  backendUrl,
+  clearSessionCookie,
+  forwardedHeaders,
+  getRefreshToken,
+  verifySameOrigin,
+} from "@/lib/server-proxy";
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
@@ -9,6 +15,24 @@ export async function POST(request: NextRequest) {
       { status: 403 }
     );
   }
+
+  const refreshToken = await getRefreshToken();
+  if (refreshToken) {
+    try {
+      await fetch(backendUrl("/api/v1/auth/logout"), {
+        method: "POST",
+        headers: {
+          ...forwardedHeaders(request),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ refreshToken }),
+        cache: "no-store",
+      });
+    } catch {
+      // Clear local cookies even if backend is temporarily unreachable
+    }
+  }
+
   const response = NextResponse.json({ ok: true });
   clearSessionCookie(response);
   return response;

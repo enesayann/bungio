@@ -42,6 +42,9 @@ villagov:
   auth:
     jwt-secret: ${VILLAGOV_JWT_SECRET:villagov-local-dev-jwt-secret-must-be-at-least-32-chars}
     jwt-ttl-hours: ${VILLAGOV_JWT_TTL_HOURS:24}
+    refresh-ttl-days: ${VILLAGOV_REFRESH_TTL_DAYS:30}
+    google-client-id: ${VILLAGOV_GOOGLE_CLIENT_ID:}
+    google-jwks-url: ${VILLAGOV_GOOGLE_JWKS_URL:https://www.googleapis.com/oauth2/v3/certs}
   seed:
     enabled: ${VILLAGOV_SEED_ENABLED:false}
   cors:

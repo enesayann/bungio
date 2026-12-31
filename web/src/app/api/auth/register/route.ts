@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { backendUrl, forwardedHeaders, setSessionCookie, verifySameOrigin } from "@/lib/server-proxy";
+import { backendUrl, forwardedHeaders, setSessionCookies, verifySameOrigin } from "@/lib/server-proxy";
 
 export async function POST(request: NextRequest) {
   if (!verifySameOrigin(request)) {
@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
 
     const data = JSON.parse(text) as {
       accessToken: string;
+      refreshToken?: string;
       expiresAt: string;
       user: { id: string; tenantId: string; email: string; fullName: string; role: string };
       tenant: { id: string; name: string; slug: string };
@@ -51,7 +52,7 @@ export async function POST(request: NextRequest) {
       },
       { status: 201 }
     );
-    setSessionCookie(response, data.accessToken);
+    setSessionCookies(response, data.accessToken, data.refreshToken);
     return response;
   } catch {
     return NextResponse.json(

@@ -239,6 +239,24 @@ public class ReservationRepository {
                 .update();
     }
 
+    public int updateHoldExpiresAt(
+            UUID tenantId, UUID id, Instant newExpiresAt, Instant now) {
+        return jdbc.sql("""
+                UPDATE reservations
+                   SET hold_expires_at = :newExpiresAt,
+                       version = version + 1,
+                       updated_at = :now
+                 WHERE id = :id
+                   AND tenant_id = :tenantId
+                   AND status = 'HOLD'
+                """)
+                .param("newExpiresAt", Timestamp.from(newExpiresAt))
+                .param("now", Timestamp.from(now))
+                .param("id", id)
+                .param("tenantId", tenantId)
+                .update();
+    }
+
     public int updateNotes(UUID tenantId, UUID id, String notes, Instant now) {
         return jdbc.sql("""
                 UPDATE reservations
@@ -278,15 +296,18 @@ public class ReservationRepository {
                 SELECT r.id, r.tenant_id, r.property_id, r.public_token, r.guest_name, r.guest_phone, r.channel,
                        r.agency_commission_ratio, lower(r.stay_period) AS check_in, upper(r.stay_period) AS check_out,
                        r.status, r.total_amount_try, r.cancel_deposit_ratio,
-                       COALESCE((
-                           SELECT SUM(CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END)
-                             FROM payment_intents pi
-                            WHERE pi.reservation_id = r.id
-                              AND pi.status = 'SUCCEEDED'
-                       ), 0.00) AS paid_amount_try,
+                       COALESCE(pay.paid_amount_try, 0.00) AS paid_amount_try,
                        r.notes, r.hold_expires_at, r.created_at, r.updated_at
                   FROM reservations r
                   JOIN properties p ON p.id = r.property_id
+                  LEFT JOIN (
+                      SELECT pi.reservation_id,
+                             SUM(CASE WHEN pi.kind = 'REFUND' THEN -pi.amount_try ELSE pi.amount_try END) AS paid_amount_try
+                        FROM payment_intents pi
+                       WHERE pi.tenant_id = :tenantId
+                         AND pi.status = 'SUCCEEDED'
+                       GROUP BY pi.reservation_id
+                  ) pay ON pay.reservation_id = r.id
                  WHERE r.tenant_id = :tenantId
                    AND r.status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
                    AND r.stay_period && daterange(:fromDate, :toDate, '[)')

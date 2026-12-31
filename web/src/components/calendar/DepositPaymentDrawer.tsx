@@ -331,6 +331,24 @@ export function DepositPaymentDrawer({
     }
   }
 
+  async function handleExtendHold() {
+    if (!current || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/proxy/reservations/${current.id}/extend-hold`, {
+        method: "POST",
+        body: { extendMinutes: 120 },
+      });
+      await refreshDetail(current.id);
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Süre uzatılamadı.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function openCancelPreview() {
     if (!current || busy) return;
     setBusy(true);
@@ -543,23 +561,33 @@ export function DepositPaymentDrawer({
             </div>
           )}
 
-          {/* HOLD Expiry + 2-Step Release Confirmation */}
+          {/* HOLD Expiry + +2 Saat Uzat + 2-Step Release Confirmation */}
           {current.status === "HOLD" && current.holdExpiresAt && (
             <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/70 px-3 py-2.5 text-xs text-[#92400E] space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums">
                   <Clock size={14} />
                   {formatIstanbulTime(current.holdExpiresAt)}&apos;ye kadar tutuluyor
                 </span>
                 {!confirmRelease && (
-                  <button
-                    type="button"
-                    disabled={busy || hasUnknown}
-                    onClick={() => setConfirmRelease(true)}
-                    className="font-bold underline disabled:opacity-50 cursor-pointer"
-                  >
-                    Vazgeçti, Tarihi Boşalt
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || hasUnknown}
+                      onClick={() => void handleExtendHold()}
+                      className="min-h-[30px] px-2 rounded-md border border-[#92400E]/40 bg-white hover:bg-[#FEF3C7] font-bold text-[#92400E] disabled:opacity-50 cursor-pointer"
+                    >
+                      +2 Saat Uzat
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || hasUnknown}
+                      onClick={() => setConfirmRelease(true)}
+                      className="font-bold underline disabled:opacity-50 cursor-pointer"
+                    >
+                      Vazgeçti, Tarihi Boşalt
+                    </button>
+                  </div>
                 )}
               </div>
 

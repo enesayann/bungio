@@ -60,8 +60,32 @@ public final class AuthDtos {
     public record AuthResponse(
             String accessToken,
             Instant expiresAt,
+            String refreshToken,
             UserProfile user,
-            TenantProfile tenant) {}
+            TenantProfile tenant) {
+
+        public AuthResponse(
+                String accessToken,
+                Instant expiresAt,
+                UserProfile user,
+                TenantProfile tenant) {
+            this(accessToken, expiresAt, null, user, tenant);
+        }
+    }
+
+    public record RefreshTokenRequest(
+            @NotBlank @Size(max = 256) String refreshToken) {}
+
+    public record GoogleLoginRequest(
+            @NotBlank @Size(max = 4096) String idToken,
+            @Size(max = 160) String businessName,
+            @Size(max = 32) String whatsappPhone) {}
+
+    public record GoogleLoginResponse(
+            boolean needsBusinessSetup,
+            String email,
+            String fullName,
+            AuthResponse auth) {}
 
     public record MeResponse(
             UserProfile user,

@@ -94,6 +94,9 @@ public class AuthFilter extends OncePerRequestFilter {
     private boolean isPublicApiPath(String path) {
         return "/api/v1/auth/register".equals(path)
                 || "/api/v1/auth/login".equals(path)
+                || "/api/v1/auth/google".equals(path)
+                || "/api/v1/auth/refresh".equals(path)
+                || "/api/v1/auth/logout".equals(path)
                 || path.startsWith("/api/v1/public/");
     }
 

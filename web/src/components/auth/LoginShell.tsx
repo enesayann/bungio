@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -21,6 +21,26 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 const SHOW_DEMO_HINTS = process.env.NEXT_PUBLIC_DEMO_HINTS !== "false";
+const GOOGLE_CLIENT_ID = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "").trim();
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (config: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+          }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: Record<string, string | number>
+          ) => void;
+        };
+      };
+    };
+  }
+}
 
 function formatLoginError(err: unknown): string {
   if (err instanceof ApiClientError) {
@@ -57,8 +77,127 @@ export function LoginShell() {
   const [ibanInfo, setIbanInfo] = useState("");
   const [accountHolder, setAccountHolder] = useState("");
 
+  // Optional Google Sign-In 1-step onboarding state
+  const [googlePending, setGooglePending] = useState<{
+    idToken: string;
+    email: string;
+    fullName: string;
+  } | null>(null);
+  const [googleBusinessName, setGoogleBusinessName] = useState("");
+  const [googlePhone, setGooglePhone] = useState("");
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const handleGoogleCredential = useCallback(
+    async (idToken: string) => {
+      setError(null);
+      setSubmitting(true);
+      try {
+        const res = await apiRequest<{
+          needsBusinessSetup: boolean;
+          email: string;
+          fullName: string;
+        }>("/api/auth/google", {
+          method: "POST",
+          body: { idToken },
+        });
+        if (res.needsBusinessSetup) {
+          setGooglePending({ idToken, email: res.email, fullName: res.fullName });
+          return;
+        }
+        router.replace("/calendar");
+        router.refresh();
+      } catch (err) {
+        setError(formatLoginError(err));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID || tab !== "login" || googlePending) return;
+    let cancelled = false;
+
+    function initButton() {
+      if (cancelled || !googleBtnRef.current || !window.google?.accounts?.id) return;
+      googleBtnRef.current.innerHTML = "";
+      window.google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: (resp) => {
+          if (resp.credential) {
+            void handleGoogleCredential(resp.credential);
+          }
+        },
+      });
+      window.google.accounts.id.renderButton(googleBtnRef.current, {
+        theme: "outline",
+        size: "large",
+        text: "continue_with",
+        shape: "rectangular",
+        locale: "tr",
+        width: 360,
+      });
+    }
+
+    if (window.google?.accounts?.id) {
+      initButton();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener("load", initButton);
+      return () => {
+        cancelled = true;
+        existing.removeEventListener("load", initButton);
+      };
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = initButton;
+    document.head.appendChild(script);
+    return () => {
+      cancelled = true;
+    };
+  }, [googlePending, handleGoogleCredential, tab]);
+
+  async function handleGoogleOnboarding(e: React.FormEvent) {
+    e.preventDefault();
+    if (!googlePending || submitting) return;
+    if (!googleBusinessName.trim()) {
+      setError("Lütfen işletme adınızı girin.");
+      return;
+    }
+    setError(null);
+    setSubmitting(true);
+    try {
+      await apiRequest("/api/auth/google", {
+        method: "POST",
+        body: {
+          idToken: googlePending.idToken,
+          businessName: googleBusinessName.trim(),
+          whatsappPhone: googlePhone.trim() || null,
+        },
+      });
+      router.replace("/calendar");
+      router.refresh();
+    } catch (err) {
+      setError(formatLoginError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -201,7 +340,68 @@ export function LoginShell() {
           </div>
 
           <div className="bg-white border border-[#E7E5E4] rounded-2xl p-6">
-            {tab === "login" ? (
+            {googlePending ? (
+              <form onSubmit={handleGoogleOnboarding} className="space-y-4" noValidate>
+                <div>
+                  <h2 className="text-lg font-bold text-[#1C1917]">İşletmenizi tamamlayın</h2>
+                  <p className="text-xs text-[#57534E] mt-0.5">
+                    <strong>{googlePending.email}</strong> doğrulandı. Takvimi açmak için işletme adınızı yazın.
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="g-biz" className="block text-xs font-semibold text-[#1C1917] mb-1">
+                    İşletme Adı
+                  </label>
+                  <Input
+                    id="g-biz"
+                    required
+                    value={googleBusinessName}
+                    onChange={(e) => setGoogleBusinessName(e.target.value)}
+                    placeholder="Örn: Sapanca Doğa Bungalov"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="g-phone" className="block text-xs font-semibold text-[#1C1917] mb-1">
+                    WhatsApp Telefonu (opsiyonel)
+                  </label>
+                  <Input
+                    id="g-phone"
+                    type="tel"
+                    value={googlePhone}
+                    onChange={(e) => setGooglePhone(formatTrPhoneInput(e.target.value))}
+                    placeholder="+90 5XX XXX XX XX"
+                    className="tabular-nums"
+                  />
+                </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-sm text-red-800"
+                  >
+                    <AlertCircle size={17} className="shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <Button type="submit" size="lg" disabled={submitting} className="w-full">
+                  {submitting ? "Hesap oluşturuluyor..." : "Başla"}
+                </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGooglePending(null);
+                    setError(null);
+                  }}
+                  className="w-full text-center text-xs font-semibold text-[#57534E] hover:text-[#1C1917] cursor-pointer"
+                >
+                  ← Giriş ekranına dön
+                </button>
+              </form>
+            ) : tab === "login" ? (
               <form onSubmit={handleLogin} className="space-y-4" noValidate>
                 <div>
                   <h2 className="text-lg font-bold text-[#1C1917]">Hesabınıza giriş yapın</h2>
@@ -278,6 +478,21 @@ export function LoginShell() {
                 <Button type="submit" size="lg" disabled={submitting} className="w-full">
                   {submitting ? "Giriş yapılıyor..." : "Giriş Yap"}
                 </Button>
+
+                {GOOGLE_CLIENT_ID && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center gap-2 text-[11px] font-medium text-[#78716C]">
+                      <span className="h-px flex-1 bg-[#E7E5E4]" />
+                      <span>veya</span>
+                      <span className="h-px flex-1 bg-[#E7E5E4]" />
+                    </div>
+                    <div
+                      ref={googleBtnRef}
+                      className="flex justify-center min-h-[44px]"
+                      aria-label="Google ile devam et"
+                    />
+                  </div>
+                )}
 
                 <div className="rounded-lg bg-[#FAFAF9] border border-[#E7E5E4] px-3 py-2.5 text-xs text-[#57534E] flex items-center justify-between gap-2">
                   <span>Yeni işletme mi açacaksınız?</span>

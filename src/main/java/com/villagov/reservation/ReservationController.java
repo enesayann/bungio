@@ -1,6 +1,7 @@
 package com.villagov.reservation;
 
 import com.villagov.reservation.ReservationDtos.CreateHoldRequest;
+import com.villagov.reservation.ReservationDtos.ExtendHoldRequest;
 import com.villagov.reservation.ReservationDtos.MoveOptionsResponse;
 import com.villagov.reservation.ReservationDtos.MoveReservationRequest;
 import com.villagov.reservation.ReservationDtos.ReservationDetailResponse;
@@ -73,6 +74,12 @@ public class ReservationController {
     @PostMapping("/{id}/release-hold")
     public ReservationResponse releaseHold(@PathVariable UUID id) {
         return reservationService.releaseHold(id);
+    }
+
+    @PostMapping("/{id}/extend-hold")
+    public ReservationResponse extendHold(
+            @PathVariable UUID id, @Valid @RequestBody(required = false) ExtendHoldRequest request) {
+        return reservationService.extendHold(id, request != null ? request.extendMinutes() : null);
     }
 
     @GetMapping("/{id}/move-options")

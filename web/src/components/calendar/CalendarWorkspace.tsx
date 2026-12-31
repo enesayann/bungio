@@ -99,20 +99,23 @@ export function CalendarWorkspace() {
     return { from: addDays(fromDate, -1), to: addDays(fromDate, 14) };
   }, [fromDate, isDesktop, mobileMode, mobileMonthNum, mobileMonthYear]);
 
-  const fetchAll = useCallback(async () => {
-    const win = getQueryWindow();
-    const qs = new URLSearchParams({ from: win.from, to: win.to });
-    if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
-    const [calData, dashData, bizData, allPropsData] = await Promise.all([
-      apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`),
+  const fetchStatic = useCallback(async () => {
+    const [dashData, bizData, allPropsData] = await Promise.all([
       apiRequest<TodayDashboardResponse>("/api/proxy/dashboard/today"),
       apiRequest<Business[]>("/api/proxy/businesses"),
       apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
     ]);
-    setCalendar(calData);
     setDashboard(dashData);
     setBusinesses(bizData);
     setAllProperties(allPropsData);
+  }, []);
+
+  const fetchCalendar = useCallback(async () => {
+    const win = getQueryWindow();
+    const qs = new URLSearchParams({ from: win.from, to: win.to });
+    if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
+    const calData = await apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`);
+    setCalendar(calData);
     if (calData.properties.length > 0) {
       setMobilePropertyId((prev) =>
         calData.properties.some((p) => p.id === prev) ? prev : calData.properties[0].id
@@ -121,24 +124,46 @@ export function CalendarWorkspace() {
     setError(null);
   }, [getQueryWindow, selectedBusinessId]);
 
+  const fetchAll = useCallback(async () => {
+    await Promise.all([fetchCalendar(), fetchStatic()]);
+  }, [fetchCalendar, fetchStatic]);
+
+  // Fetch businesses, all properties, and today's dashboard once on mount (refreshed on mutations)
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      apiRequest<TodayDashboardResponse>("/api/proxy/dashboard/today"),
+      apiRequest<Business[]>("/api/proxy/businesses"),
+      apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
+    ])
+      .then(([dashData, bizData, allPropsData]) => {
+        if (!active) return;
+        setDashboard(dashData);
+        setBusinesses(bizData);
+        setAllProperties(allPropsData);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiClientError && err.status === 401) {
+          router.replace("/login");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  // Date/view/business navigation only fetches /api/proxy/calendar (1 request instead of 4)
   useEffect(() => {
     let active = true;
     const win = getQueryWindow();
     const qs = new URLSearchParams({ from: win.from, to: win.to });
     if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
 
-    Promise.all([
-      apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`),
-      apiRequest<TodayDashboardResponse>("/api/proxy/dashboard/today"),
-      apiRequest<Business[]>("/api/proxy/businesses"),
-      apiRequest<Property[]>("/api/proxy/properties?activeOnly=false"),
-    ])
-      .then(([calData, dashData, bizData, allPropsData]) => {
+    apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`)
+      .then((calData) => {
         if (!active) return;
         setCalendar(calData);
-        setDashboard(dashData);
-        setBusinesses(bizData);
-        setAllProperties(allPropsData);
         if (calData.properties.length > 0) {
           setMobilePropertyId((prev) =>
             calData.properties.some((p) => p.id === prev) ? prev : calData.properties[0].id
@@ -498,6 +523,7 @@ export function CalendarWorkspace() {
           setPendingHoldsOpen(false);
           setDetailCtx({ reservation: res, property: prop, key: Date.now() });
         }}
+        onChanged={refresh}
       />
 
       {/* Quick Hold Drawer */}

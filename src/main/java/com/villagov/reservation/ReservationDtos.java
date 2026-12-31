@@ -3,6 +3,8 @@ package com.villagov.reservation;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -110,4 +112,6 @@ public final class ReservationDtos {
             List<MoveTargetOption> options) {}
 
     public record MoveReservationRequest(@NotNull UUID targetPropertyId) {}
+
+    public record ExtendHoldRequest(@Min(15) @Max(720) Integer extendMinutes) {}
 }

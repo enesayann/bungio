@@ -417,6 +417,77 @@ public class ReservationService {
         return released;
     }
 
+    public ReservationResponse extendHold(UUID reservationId, Integer extendMinutes) {
+        UUID tenantId = TenantContext.requireTenantId();
+        int deltaMinutes = extendMinutes == null ? 120 : extendMinutes;
+        if (deltaMinutes < 15 || deltaMinutes > 720) {
+            throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "INVALID_EXTENSION_DURATION",
+                    "Extension duration must be between 15 and 720 minutes.");
+        }
+
+        ReservationResponse extended = txTemplate.execute(status -> {
+            ReservationResponse res = reservationRepository.findByIdForUpdate(tenantId, reservationId)
+                    .orElseThrow(() -> new ApiException(
+                            HttpStatus.NOT_FOUND,
+                            "RESERVATION_NOT_FOUND",
+                            "Reservation not found: " + reservationId));
+
+            if (res.status() != ReservationStatus.HOLD) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "HOLD_EXTEND_NOT_ALLOWED",
+                        "Only active HOLD reservations can be extended, current: " + res.status());
+            }
+
+            Instant now = clock.instant();
+            LocalDate todayIstanbul = LocalDate.ofInstant(now, businessZoneId);
+            if (res.checkIn().isBefore(todayIstanbul)) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "HOLD_EXTEND_NOT_ALLOWED",
+                        "Cannot extend a hold for a past check-in date.");
+            }
+
+            Instant maxExpiry = now.plus(24, ChronoUnit.HOURS);
+            Instant currentExpiry = res.holdExpiresAt() != null ? res.holdExpiresAt() : now;
+            if (!currentExpiry.isBefore(maxExpiry)) {
+                throw new ApiException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "HOLD_EXTENSION_LIMIT_REACHED",
+                        "Hold expiry cannot exceed 24 hours from now.");
+            }
+
+            Instant base = currentExpiry.isAfter(now) ? currentExpiry : now;
+            Instant proposed = base.plus(deltaMinutes, ChronoUnit.MINUTES);
+            Instant newExpiry = proposed.isAfter(maxExpiry) ? maxExpiry : proposed;
+
+            int updated = reservationRepository.updateHoldExpiresAt(tenantId, reservationId, newExpiry, now);
+            if (updated != 1) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "HOLD_EXTEND_NOT_ALLOWED",
+                        "Reservation status changed concurrently while extending hold.");
+            }
+
+            outboxService.enqueueForTenant(
+                    tenantId,
+                    "RESERVATION",
+                    reservationId,
+                    "RESERVATION_HOLD_EXTENDED",
+                    Map.of(
+                            "reservationId", reservationId.toString(),
+                            "propertyId", res.propertyId().toString(),
+                            "previousHoldExpiresAt", currentExpiry.toString(),
+                            "newHoldExpiresAt", newExpiry.toString(),
+                            "extendedMinutes", deltaMinutes));
+            return reservationRepository.findById(tenantId, reservationId).orElseThrow();
+        });
+        availabilityCache.evictProperty(extended.propertyId());
+        return extended;
+    }
+
     public MoveOptionsResponse getMoveOptions(UUID reservationId) {
         UUID tenantId = TenantContext.requireTenantId();
         ReservationResponse res = reservationRepository.findById(tenantId, reservationId)

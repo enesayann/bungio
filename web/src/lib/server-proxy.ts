@@ -3,7 +3,17 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 export const SESSION_COOKIE_NAME = "villagov_session";
+export const REFRESH_COOKIE_NAME = "villagov_refresh";
 const BACKEND_URL = (process.env.BACKEND_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
+
+export interface RefreshedTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: string;
+}
+
+const inflightRefreshes = new Map<string, Promise<RefreshedTokens | null>>();
+const recentRefreshes = new Map<string, { value: RefreshedTokens; expiresAt: number }>();
 
 export function backendUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
@@ -21,7 +31,6 @@ export function verifySameOrigin(request: NextRequest): boolean {
   }
   const origin = request.headers.get("origin");
   if (!origin) {
-    // Allow non-browser same-origin server calls only when Origin is absent? Reject missing Origin on mutating browser calls.
     const fetchSite = request.headers.get("sec-fetch-site");
     return fetchSite === "same-origin";
   }
@@ -64,29 +73,55 @@ export function forwardedHeaders(request: NextRequest): Record<string, string> {
   return headers;
 }
 
-export function setSessionCookie(response: NextResponse, token: string): void {
+function isCookieSecure(): boolean {
   const isProd = process.env.NODE_ENV === "production";
-  // When running local `next start` over plain HTTP (localhost), Secure cookies can be dropped by browsers.
-  // Allow explicit override or treat HTTPS/production hosts as Secure.
   const forceSecure = process.env.VILLAGOV_COOKIE_SECURE === "true";
   const allowInsecureLocal = process.env.VILLAGOV_COOKIE_SECURE === "false";
-  const secure = allowInsecureLocal ? false : forceSecure || isProd;
+  return allowInsecureLocal ? false : forceSecure || isProd;
+}
 
-  response.cookies.set(SESSION_COOKIE_NAME, token, {
+export function setSessionCookies(
+  response: NextResponse,
+  accessToken: string,
+  refreshToken?: string | null
+): void {
+  const secure = isCookieSecure();
+  response.cookies.set(SESSION_COOKIE_NAME, accessToken, {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
     secure,
     maxAge: 60 * 60 * 24,
   });
+  if (refreshToken) {
+    response.cookies.set(REFRESH_COOKIE_NAME, refreshToken, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      secure,
+      maxAge: 60 * 60 * 24 * 30,
+    });
+  }
+}
+
+export function setSessionCookie(response: NextResponse, token: string): void {
+  setSessionCookies(response, token);
 }
 
 export function clearSessionCookie(response: NextResponse): void {
+  const secure = isCookieSecure();
   response.cookies.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    secure: process.env.VILLAGOV_COOKIE_SECURE === "true" || (process.env.NODE_ENV === "production" && process.env.VILLAGOV_COOKIE_SECURE !== "false"),
+    secure,
+    maxAge: 0,
+  });
+  response.cookies.set(REFRESH_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    secure,
     maxAge: 0,
   });
 }
@@ -94,4 +129,79 @@ export function clearSessionCookie(response: NextResponse): void {
 export async function getSessionToken(): Promise<string | null> {
   const store = await cookies();
   return store.get(SESSION_COOKIE_NAME)?.value ?? null;
+}
+
+export async function getRefreshToken(): Promise<string | null> {
+  const store = await cookies();
+  return store.get(REFRESH_COOKIE_NAME)?.value ?? null;
+}
+
+function pruneRecentRefreshes(now: number): void {
+  for (const [key, entry] of recentRefreshes.entries()) {
+    if (entry.expiresAt <= now) {
+      recentRefreshes.delete(key);
+    }
+  }
+}
+
+/**
+ * Deduplicates concurrent refresh calls using the same raw refresh token within a 3-second window
+ * so parallel browser requests never trigger backend refresh-token replay revocation.
+ */
+export async function tryRefreshSession(request: NextRequest): Promise<RefreshedTokens | null> {
+  const rawRefresh = (await getRefreshToken()) || request.cookies.get(REFRESH_COOKIE_NAME)?.value;
+  if (!rawRefresh) {
+    return null;
+  }
+
+  const now = Date.now();
+  pruneRecentRefreshes(now);
+  const recent = recentRefreshes.get(rawRefresh);
+  if (recent && recent.expiresAt > now) {
+    return recent.value;
+  }
+
+  const existing = inflightRefreshes.get(rawRefresh);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async (): Promise<RefreshedTokens | null> => {
+    try {
+      const upstream = await fetch(backendUrl("/api/v1/auth/refresh"), {
+        method: "POST",
+        headers: {
+          ...forwardedHeaders(request),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ refreshToken: rawRefresh }),
+        cache: "no-store",
+      });
+      if (!upstream.ok) {
+        return null;
+      }
+      const data = (await upstream.json()) as {
+        accessToken?: string;
+        refreshToken?: string;
+        expiresAt?: string;
+      };
+      if (!data.accessToken) {
+        return null;
+      }
+      const value: RefreshedTokens = {
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        expiresAt: data.expiresAt,
+      };
+      recentRefreshes.set(rawRefresh, { value, expiresAt: Date.now() + 3_000 });
+      return value;
+    } catch {
+      return null;
+    } finally {
+      inflightRefreshes.delete(rawRefresh);
+    }
+  })();
+
+  inflightRefreshes.set(rawRefresh, promise);
+  return promise;
 }

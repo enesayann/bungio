@@ -6,7 +6,10 @@ import {
   forwardedHeaders,
   getSessionToken,
   isMutatingMethod,
+  setSessionCookies,
+  tryRefreshSession,
   verifySameOrigin,
+  type RefreshedTokens,
 } from "@/lib/server-proxy";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
@@ -19,12 +22,19 @@ async function handleProxy(request: NextRequest, context: RouteContext) {
     );
   }
 
-  const token = await getSessionToken();
+  let token = await getSessionToken();
+  let refreshed: RefreshedTokens | null = null;
   if (!token) {
-    return NextResponse.json(
-      { code: "AUTHENTICATION_REQUIRED", detail: "Oturum süresi doldu. Lütfen tekrar giriş yapın." },
-      { status: 401 }
-    );
+    refreshed = await tryRefreshSession(request);
+    if (!refreshed) {
+      const unauth = NextResponse.json(
+        { code: "AUTHENTICATION_REQUIRED", detail: "Oturum süresi doldu. Lütfen tekrar giriş yapın." },
+        { status: 401 }
+      );
+      clearSessionCookie(unauth);
+      return unauth;
+    }
+    token = refreshed.accessToken;
   }
 
   const { path } = await context.params;
@@ -37,18 +47,39 @@ async function handleProxy(request: NextRequest, context: RouteContext) {
 
   try {
     const body = isMutatingMethod(request.method) ? await request.text() : undefined;
-    const upstream = await fetch(targetUrl, {
+    const baseHeaders = forwardedHeaders(request);
+
+    let upstream = await fetch(targetUrl, {
       method: request.method,
       headers: {
-        ...forwardedHeaders(request),
+        ...baseHeaders,
         Authorization: `Bearer ${token}`,
       },
       body: body && body.length > 0 ? body : undefined,
       cache: "no-store",
     });
 
+    if (upstream.status === 401 && !refreshed) {
+      refreshed = await tryRefreshSession(request);
+      if (refreshed) {
+        upstream = await fetch(targetUrl, {
+          method: request.method,
+          headers: {
+            ...baseHeaders,
+            Authorization: `Bearer ${refreshed.accessToken}`,
+          },
+          body: body && body.length > 0 ? body : undefined,
+          cache: "no-store",
+        });
+      }
+    }
+
     if (upstream.status === 204) {
-      return new NextResponse(null, { status: 204 });
+      const res204 = new NextResponse(null, { status: 204 });
+      if (refreshed) {
+        setSessionCookies(res204, refreshed.accessToken, refreshed.refreshToken);
+      }
+      return res204;
     }
 
     const text = await upstream.text();
@@ -60,6 +91,8 @@ async function handleProxy(request: NextRequest, context: RouteContext) {
     });
     if (upstream.status === 401) {
       clearSessionCookie(response);
+    } else if (refreshed) {
+      setSessionCookies(response, refreshed.accessToken, refreshed.refreshToken);
     }
     return response;
   } catch {
