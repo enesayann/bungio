@@ -15,11 +15,13 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Villagov — Sapanca Villa & Bungalov Rezervasyon",
+  title: "Bungio — Sapanca Villa & Bungalov Rezervasyon",
   description: "Sapanca villa ve bungalov rezervasyon, kapora ve misafir bilgilendirme uygulaması.",
   icons: {
     icon: [
+      { url: "/favicon.ico", sizes: "any" },
       { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/favicon-32.png", sizes: "32x32", type: "image/png" },
       { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
     ],
     apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
@@ -27,7 +29,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Villagov",
+    title: "Bungio",
   },
 };
 

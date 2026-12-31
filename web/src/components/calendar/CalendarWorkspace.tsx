@@ -354,7 +354,7 @@ export function CalendarWorkspace() {
           </select>
         ) : (
           <span className="text-lg font-extrabold tracking-tight text-[#14532D] truncate">
-            {businesses[0]?.name || "Villagov"}
+            {businesses[0]?.name || "Bungio"}
           </span>
         )}
 

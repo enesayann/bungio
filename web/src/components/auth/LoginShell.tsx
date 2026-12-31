@@ -19,6 +19,7 @@ import { ApiClientError, apiRequest } from "@/lib/api";
 import { formatTrPhoneInput } from "@/lib/whatsapp";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { BrandLogo } from "@/components/layout/BrandLogo";
 
 const SHOW_DEMO_HINTS = process.env.NEXT_PUBLIC_DEMO_HINTS !== "false";
 const GOOGLE_CLIENT_ID = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "").trim();
@@ -282,7 +283,10 @@ export function LoginShell() {
             <ShieldCheck size={14} />
             <span>Sapanca Villa &amp; Bungalov Yönetimi</span>
           </div>
-          <h1 className="text-4xl font-extrabold tracking-tight mt-6">Villagov</h1>
+          <h1 className="mt-6">
+            <span className="sr-only">Bungio</span>
+            <BrandLogo variant="dark" size="lg" />
+          </h1>
           <p className="text-base text-white/80 mt-3 max-w-md leading-relaxed">
             Çift rezervasyonu veritabanı düzeyinde engelleyen, tek elle hızlı ön rezervasyon, kapora takibi ve
             WhatsApp bilgilendirmesi sunan işletme paneli.
@@ -335,7 +339,10 @@ export function LoginShell() {
         <div className="w-full max-w-[420px]">
           {/* Mobile Brand Header */}
           <div className="mb-6 lg:hidden">
-            <h1 className="text-3xl font-extrabold tracking-tight text-[#14532D]">Villagov</h1>
+            <h1>
+              <span className="sr-only">Bungio</span>
+              <BrandLogo variant="light" size="md" />
+            </h1>
             <p className="text-sm text-[#57534E] mt-1">Sapanca villa ve bungalov işletmeci paneli</p>
           </div>
 

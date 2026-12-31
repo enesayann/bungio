@@ -6,6 +6,7 @@ import { Building2, CalendarDays, ListChecks, LogOut, Plus, Wallet } from "lucid
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { BrandLogo } from "@/components/layout/BrandLogo";
 
 interface DesktopTopNavProps {
   onNewReservation: () => void;
@@ -28,8 +29,8 @@ export function DesktopTopNav({ onNewReservation, onOpenManage }: DesktopTopNavP
   return (
     <header className="hidden lg:flex items-center justify-between gap-4 px-6 h-[60px] bg-white border-b border-[#E7E5E4] sticky top-0 z-30">
       <div className="flex items-center gap-6">
-        <Link href="/calendar" className="text-xl font-extrabold tracking-tight text-[#14532D]">
-          Villagov
+        <Link href="/calendar" aria-label="Bungio" className="inline-flex items-center">
+          <BrandLogo variant="light" size="sm" />
         </Link>
 
         <nav aria-label="Ana menü" className="flex items-center gap-1">

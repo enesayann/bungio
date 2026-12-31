@@ -2,8 +2,8 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Villagov — Sapanca Rezervasyon",
-    short_name: "Villagov",
+    name: "Bungio — Sapanca Rezervasyon",
+    short_name: "Bungio",
     description: "Sapanca villa ve bungalov rezervasyon, kapora ve misafir takip paneli.",
     start_url: "/calendar",
     display: "standalone",

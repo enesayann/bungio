@@ -13,7 +13,7 @@ export default function OfflinePage() {
         <div className="space-y-1">
           <h1 className="text-lg font-bold text-[#1C1917]">İnternet bağlantısı yok</h1>
           <p className="text-xs text-[#57534E] leading-relaxed">
-            Villagov takvim ve rezervasyon bilgilerini güncellemek için internet bağlantısı gerekiyor.
+            Bungio takvim ve rezervasyon bilgilerini güncellemek için internet bağlantısı gerekiyor.
             Bağlantınız geldiğinde tekrar deneyin.
           </p>
         </div>

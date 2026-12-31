@@ -1,16 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="108" fill="#14532D"/>
-  <!-- Minimalist geometric gable roof -->
-  <path d="M120 226 L256 118 L392 226" fill="none" stroke="#FFFFFF" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Crisp calendar house body -->
-  <rect x="148" y="218" width="216" height="178" rx="22" fill="#FFFFFF"/>
-  <!-- Top calendar bar -->
-  <rect x="148" y="218" width="216" height="44" rx="16" fill="#DCFCE7"/>
-  <rect x="148" y="246" width="216" height="16" fill="#DCFCE7"/>
-  <!-- Minimalist date grid dots -->
-  <rect x="184" y="286" width="38" height="32" rx="7" fill="#14532D"/>
-  <rect x="237" y="286" width="38" height="32" rx="7" fill="#86EFAC"/>
-  <rect x="290" y="286" width="38" height="32" rx="7" fill="#DBEAFE"/>
-  <rect x="184" y="334" width="38" height="32" rx="7" fill="#FEF3C7"/>
-  <rect x="237" y="334" width="91" height="32" rx="7" fill="#14532D"/>
+  <rect width="512" height="512" fill="#F5F0E8"/>
+  <rect x="132" y="106" width="84" height="300" rx="42" fill="#14532D"/>
+  <path d="M 174 106 L 288 106 A 76 76 0 0 1 288 258 L 174 258 Z" fill="#D97706"/>
+  <path d="M 174 238 L 304 238 A 84 84 0 0 1 304 406 L 174 406 Z" fill="#14532D"/>
+  <circle cx="288" cy="182" r="24" fill="#F5F0E8"/>
+  <path d="M 270 408 L 270 338 A 28 28 0 0 1 326 338 L 326 408 Z" fill="#F5F0E8"/>
 </svg>

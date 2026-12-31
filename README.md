@@ -1,6 +1,8 @@
-# Villagov
+# Bungio
 
-Villagov is a reservation, deposit ledger, and bank reconciliation app for seasonal villa and bungalow rentals in Sapanca, Turkey. The backend runs on Java 21, Spring Boot 3, PostgreSQL 16, and Redis 7. The frontend in `web/` is a mobile-first Turkish Next.js 16 App Router app.
+<p><img src="web/public/logo-horizontal.svg" alt="Bungio" height="44" /></p>
+
+Bungio is a reservation, deposit ledger, and bank reconciliation app for seasonal villa and bungalow rentals in Sapanca, Turkey. The backend runs on Java 21, Spring Boot 3, PostgreSQL 16, and Redis 7. The frontend in `web/` is a mobile-first Turkish Next.js 16 App Router app.
 
 It handles the day-to-day problems that come up when bookings arrive from WhatsApp, Instagram, phone, web, and agencies at the same time: stopping double-bookings, expiring unpaid holds, recovering from bank timeouts without charging twice, keeping an immutable double-entry ledger, sending webhooks through an outbox, and reconciling daily bank statements.
 
@@ -18,7 +20,7 @@ Canceling before check-in goes through `GET /api/v1/reservations/{id}/cancel-pre
 
 All state-changing endpoints that need replay safety use PostgreSQL idempotency keys (`UNIQUE (scope, idempotency_key)`) with SHA-256 request hashing. Concurrent duplicates get `409 IDEMPOTENCY_IN_PROGRESS` (`Retry-After: 1`), and reusing a key with a different body returns `409`.
 
-Bank calls run outside open database transactions against a simulated in-memory `MockBankGateway`. There is no real card or POS integration. Timeouts move the payment intent to `UNKNOWN` (`202 Accepted`), and `PaymentAndRefundWorker` polls both `UNKNOWN` and stale `PENDING` intents (60 seconds by default) to settle or fail them. If a late bank debit lands after a hold has already expired, Villagov records it in the ledger and queues an automatic refund.
+Bank calls run outside open database transactions against a simulated in-memory `MockBankGateway`. There is no real card or POS integration. Timeouts move the payment intent to `UNKNOWN` (`202 Accepted`), and `PaymentAndRefundWorker` polls both `UNKNOWN` and stale `PENDING` intents (60 seconds by default) to settle or fail them. If a late bank debit lands after a hold has already expired, Bungio records it in the ledger and queues an automatic refund.
 
 The ledger uses `NUMERIC(12,2)` in PostgreSQL and `BigDecimal` in Java. Triggers block `UPDATE` and `DELETE` on ledger tables and check `SUM(debit_try) = SUM(credit_try)` on commit (`DEFERRABLE INITIALLY DEFERRED`). Settled payments post `PAYMENT_RECEIPT` (`BANK_CLEARING` or `CASH_ON_HAND` to `DEPOSIT_LIABILITY`). Reaching zero balance posts `REVENUE_RECOGNITION` (`DEPOSIT_LIABILITY` to `BOOKING_REVENUE`) and accrues `AGENCY` commission when applicable.
 
