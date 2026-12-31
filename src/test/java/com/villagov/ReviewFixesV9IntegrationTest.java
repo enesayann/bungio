@@ -605,6 +605,187 @@ class ReviewFixesV9IntegrationTest extends AbstractIntegrationTest {
         }
     }
 
+    @Test
+    void bankReference_canBeReusedAfterReversal_whileKeepingOriginalAuditReference() {
+        PropertyResponse prop = createProperty("REU-" + shortId(), new BigDecimal("5000.00"));
+        LocalDate base = LocalDate.now(ISTANBUL).plusDays(110);
+        ReservationResponse r1 = createHold(prop.id(), base, base.plusDays(2), new BigDecimal("10000.00"));
+        ReservationResponse r2 = createHold(prop.id(), base.plusDays(3), base.plusDays(5), new BigDecimal("10000.00"));
+        ReservationResponse r3 = createHold(prop.id(), base.plusDays(6), base.plusDays(8), new BigDecimal("10000.00"));
+
+        String ref = "EFT-REUSE-" + shortId();
+        PaymentResponse wrongPay = payManual(r1.id(), PaymentMethod.IBAN, new BigDecimal("2500.00"), ref);
+        assertThat(wrongPay.providerTxId()).isEqualTo(ref);
+
+        reversePayment(r1.id(), wrongPay.paymentIntentId(), "Yanlis rezervasyona girildi");
+
+        // Original payment intent MUST still preserve provider_tx_id for audit
+        String origRefInDb = jdbc.sql("SELECT provider_tx_id FROM payment_intents WHERE id = :id")
+                .param("id", wrongPay.paymentIntentId())
+                .query(String.class)
+                .single();
+        assertThat(origRefInDb).isEqualTo(ref);
+
+        // Reusing the same reference on the correct reservation MUST succeed
+        HttpHeaders reuseH = new HttpHeaders();
+        reuseH.set("Idempotency-Key", "reu-ok-" + UUID.randomUUID());
+        ResponseEntity<PaymentResponse> reuseResp = rest.postForEntity(
+                "/api/v1/reservations/{id}/payments",
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("2500.00"), ref), reuseH),
+                PaymentResponse.class,
+                r2.id());
+        assertThat(reuseResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(reuseResp.getBody().providerTxId()).isEqualTo(ref);
+
+        // Reusing the now-active reference on a third reservation MUST still fail with DUPLICATE_BANK_REFERENCE
+        HttpHeaders dupH = new HttpHeaders();
+        dupH.set("Idempotency-Key", "reu-dup-" + UUID.randomUUID());
+        ResponseEntity<String> dupResp = rest.postForEntity(
+                "/api/v1/reservations/{id}/payments",
+                new HttpEntity<>(new PayReservationRequest(PaymentKind.PAYMENT, PaymentMethod.IBAN, new BigDecimal("2500.00"), ref), dupH),
+                String.class,
+                r3.id());
+        assertThat(dupResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(dupResp.getBody()).contains("DUPLICATE_BANK_REFERENCE");
+    }
+
+    @Test
+    void icalSync_partialOverlapBlocksRemainingFreeNightsAndReportsConflict() throws Exception {
+        PropertyResponse prop = createProperty("PART-" + shortId(), new BigDecimal("6000.00"));
+        LocalDate d10 = LocalDate.now(ISTANBUL).plusDays(120);
+        // Active reservation occupies [d10, d10+1)
+        createHold(prop.id(), d10, d10.plusDays(1), null);
+
+        // External iCal covers [d10, d10+5) -> partial overlap on first night; [d10+1, d10+5) MUST be blocked!
+        String ics = buildSingleEventIcs("partial-uid-1", d10, d10.plusDays(5), "External Stay");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/partial.ics", exchange -> {
+            byte[] bytes = ics.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/calendar");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/partial.ics";
+            IcalFeedResponse feed = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds",
+                    new CreateIcalFeedRequest("Airbnb", url),
+                    IcalFeedResponse.class,
+                    prop.id()).getBody();
+
+            IcalSyncResultResponse synced = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds/{fid}/sync",
+                    null,
+                    IcalSyncResultResponse.class,
+                    prop.id(),
+                    feed.id()).getBody();
+            assertThat(synced.skippedConflicts()).isEqualTo(1);
+            assertThat(synced.importedCount()).isEqualTo(1);
+
+            // Remaining free sub-range [d10+2, d10+4) MUST be blocked against new Villagov holds
+            HttpHeaders h = new HttpHeaders();
+            h.set("Idempotency-Key", "part-hold-" + UUID.randomUUID());
+            ResponseEntity<String> blockedResp = rest.postForEntity(
+                    "/api/v1/reservations/holds",
+                    new HttpEntity<>(new CreateHoldRequest(
+                            prop.id(), "Attempt", "+905551112299", BookingChannel.WHATSAPP,
+                            d10.plusDays(2), d10.plusDays(4), null, null, null), h),
+                    String.class);
+            assertThat(blockedResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void icalSync_deduplicatesUnchangedConflictOutboxEvents_andDoesNotCountFeedVsFeedAsReservationConflict() throws Exception {
+        // (a) Syncing the same reservation conflict twice produces ONLY 1 outbox event
+        PropertyResponse p1 = createProperty("DEDP-" + shortId(), new BigDecimal("6000.00"));
+        LocalDate d = LocalDate.now(ISTANBUL).plusDays(140);
+        createHold(p1.id(), d, d.plusDays(2), null);
+
+        String conflictIcs = buildSingleEventIcs("dedup-uid-1", d, d.plusDays(2), "Conflict");
+        String sharedIcs = buildSingleEventIcs("shared-uid-1", d.plusDays(10), d.plusDays(13), "Shared");
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/conflict.ics", exchange -> {
+            byte[] bytes = conflictIcs.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/calendar");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.createContext("/shared.ics", exchange -> {
+            byte[] bytes = sharedIcs.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/calendar");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            IcalFeedResponse feed = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds",
+                    new CreateIcalFeedRequest("Airbnb", "http://127.0.0.1:" + port + "/conflict.ics"),
+                    IcalFeedResponse.class,
+                    p1.id()).getBody();
+
+            rest.postForEntity("/api/v1/properties/{id}/ical-feeds/{fid}/sync", null, IcalSyncResultResponse.class, p1.id(), feed.id());
+            rest.postForEntity("/api/v1/properties/{id}/ical-feeds/{fid}/sync", null, IcalSyncResultResponse.class, p1.id(), feed.id());
+
+            Integer dedupCount = jdbc.sql("""
+                    SELECT COUNT(*) FROM outbox_events
+                     WHERE tenant_id = :tid
+                       AND aggregate_id = :pid
+                       AND event_type = 'ICAL_SYNC_CONFLICT_DETECTED'
+                    """)
+                    .param("tid", DEFAULT_TEST_TENANT_ID)
+                    .param("pid", p1.id())
+                    .query(Integer.class)
+                    .single();
+            assertThat(dedupCount).isEqualTo(1);
+
+            // (b) Two external feeds returning the SAME free dates do NOT count as reservation conflicts
+            PropertyResponse p2 = createProperty("FVF-" + shortId(), new BigDecimal("6000.00"));
+            IcalFeedResponse airbnb = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds",
+                    new CreateIcalFeedRequest("Airbnb", "http://127.0.0.1:" + port + "/shared.ics"),
+                    IcalFeedResponse.class,
+                    p2.id()).getBody();
+            IcalFeedResponse booking = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds",
+                    new CreateIcalFeedRequest("Booking", "http://127.0.0.1:" + port + "/shared.ics"),
+                    IcalFeedResponse.class,
+                    p2.id()).getBody();
+
+            IcalSyncResultResponse s1 = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds/{fid}/sync", null, IcalSyncResultResponse.class, p2.id(), airbnb.id()).getBody();
+            IcalSyncResultResponse s2 = rest.postForEntity(
+                    "/api/v1/properties/{id}/ical-feeds/{fid}/sync", null, IcalSyncResultResponse.class, p2.id(), booking.id()).getBody();
+
+            assertThat(s1.importedCount()).isEqualTo(1);
+            assertThat(s1.skippedConflicts()).isZero();
+            assertThat(s2.skippedConflicts()).isZero();
+
+            Integer fvfOutbox = jdbc.sql("""
+                    SELECT COUNT(*) FROM outbox_events
+                     WHERE tenant_id = :tid
+                       AND aggregate_id = :pid
+                       AND event_type = 'ICAL_SYNC_CONFLICT_DETECTED'
+                    """)
+                    .param("tid", DEFAULT_TEST_TENANT_ID)
+                    .param("pid", p2.id())
+                    .query(Integer.class)
+                    .single();
+            assertThat(fvfOutbox).isZero();
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private BigDecimal netForReservation(UUID reservationId, String accountCode, boolean debitMinusCredit) {
         String expr = debitMinusCredit ? "l.debit_try - l.credit_try" : "l.credit_try - l.debit_try";
         return jdbc.sql("""

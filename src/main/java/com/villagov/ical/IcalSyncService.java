@@ -2,6 +2,7 @@ package com.villagov.ical;
 
 import com.villagov.auth.TenantContext;
 import com.villagov.block.BlockRepository;
+import com.villagov.block.BlockRepository.DateRange;
 import com.villagov.common.ApiException;
 import com.villagov.ical.IcalDtos.CreateIcalFeedRequest;
 import com.villagov.ical.IcalDtos.IcalFeedResponse;
@@ -33,7 +34,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -270,12 +273,29 @@ public class IcalSyncService {
                     "External iCal feed did not return a valid VCALENDAR document.");
         }
 
+        String previousConflictSig = jdbc.sql("""
+                SELECT last_conflict_signature
+                  FROM property_ical_feeds
+                 WHERE id = :fid AND property_id = :pid AND tenant_id = :tid
+                """)
+                .param("fid", feedId)
+                .param("pid", propertyId)
+                .param("tid", tenantId)
+                .query(String.class)
+                .optional()
+                .orElse(null);
+
         int[] counts = txTemplate.execute(status -> {
             reservationRepository.lockPropertyForBooking(propertyId);
             blockRepository.deleteByFeedId(tenantId, feedId);
 
+            List<DateRange> reservationRanges = blockRepository.findActiveReservationRanges(tenantId, propertyId, today);
+            List<DateRange> occupiedRanges = new ArrayList<>(reservationRanges);
+            occupiedRanges.addAll(blockRepository.findBlockRanges(tenantId, propertyId, today));
+
             int imported = 0;
             int skipped = 0;
+            List<String> conflictKeys = new ArrayList<>();
             for (ParsedEvent ev : parsed) {
                 // Skip events originally exported by Villagov to avoid echo conflicts on re-import
                 if (ev.uid() != null && ev.uid().toLowerCase(Locale.ROOT).endsWith("@villagov.local")) {
@@ -288,31 +308,47 @@ public class IcalSyncService {
                 if (!ev.endDate().isAfter(effectiveStart)) {
                     continue;
                 }
-                if (blockRepository.hasActiveReservationOverlap(tenantId, propertyId, effectiveStart, ev.endDate())
-                        || blockRepository.hasOverlap(tenantId, propertyId, effectiveStart, ev.endDate())) {
+
+                // Count conflicts strictly against active Villagov reservations (not feed-vs-feed blocks)
+                boolean overlapsReservation = reservationRanges.stream()
+                        .anyMatch(r -> r.overlaps(effectiveStart, ev.endDate()));
+                if (overlapsReservation) {
                     skipped++;
-                    continue;
+                    conflictKeys.add(effectiveStart + ".." + ev.endDate());
                 }
-                try {
-                    String reason = feed.name() + ": " + ev.summary();
-                    if (reason.length() > 160) {
-                        reason = reason.substring(0, 160);
+
+                // Subtract occupied ranges so non-overlapping nights of a partially overlapping event still get blocked
+                List<DateRange> freeSegments = subtractOccupiedRanges(effectiveStart, ev.endDate(), occupiedRanges);
+                for (DateRange seg : freeSegments) {
+                    try {
+                        String reason = feed.name() + ": " + ev.summary();
+                        if (reason.length() > 160) {
+                            reason = reason.substring(0, 160);
+                        }
+                        blockRepository.insert(
+                                UUID.randomUUID(),
+                                tenantId,
+                                propertyId,
+                                seg.startDate(),
+                                seg.endDate(),
+                                reason,
+                                "ICAL",
+                                feedId,
+                                ev.uid(),
+                                now);
+                        occupiedRanges.add(seg);
+                        imported++;
+                    } catch (DataAccessException ex) {
+                        log.debug("Skipped overlapping iCal segment {}..{} for feed {}", seg.startDate(), seg.endDate(), feedId);
                     }
-                    blockRepository.insert(
-                            UUID.randomUUID(),
-                            tenantId,
-                            propertyId,
-                            effectiveStart,
-                            ev.endDate(),
-                            reason,
-                            "ICAL",
-                            feedId,
-                            ev.uid(),
-                            now);
-                    imported++;
-                } catch (DataAccessException ex) {
-                    skipped++;
                 }
+            }
+
+            String conflictSig = conflictKeys.isEmpty()
+                    ? null
+                    : conflictKeys.stream().distinct().sorted().collect(Collectors.joining(","));
+            if (conflictSig != null && conflictSig.length() > 512) {
+                conflictSig = conflictSig.substring(0, 512);
             }
 
             jdbc.sql("""
@@ -321,19 +357,21 @@ public class IcalSyncService {
                            last_status = 'OK',
                            last_error = NULL,
                            imported_count = :imported,
-                           skipped_conflicts = :skipped
+                           skipped_conflicts = :skipped,
+                           last_conflict_signature = :conflictSig
                      WHERE id = :fid AND tenant_id = :tid
                     """)
                     .param("now", Timestamp.from(now))
                     .param("imported", imported)
                     .param("skipped", skipped)
+                    .param("conflictSig", conflictSig)
                     .param("fid", feedId)
                     .param("tid", tenantId)
                     .update();
 
-            if (skipped > 0) {
+            if (skipped > 0 && !Objects.equals(conflictSig, previousConflictSig)) {
                 log.warn(
-                        "iCal sync detected {} overlapping conflict(s) for property {} feed {}",
+                        "iCal sync detected {} overlapping reservation conflict(s) for property {} feed {}",
                         skipped,
                         propertyId,
                         feedId);
@@ -347,7 +385,8 @@ public class IcalSyncService {
                                 "feedId", feedId.toString(),
                                 "feedName", feed.name(),
                                 "skippedConflicts", skipped,
-                                "importedCount", imported));
+                                "importedCount", imported,
+                                "conflictSignature", conflictSig != null ? conflictSig : ""));
             }
             return new int[] {imported, skipped};
         });
@@ -441,6 +480,29 @@ public class IcalSyncService {
         return propertyRepository.findById(tenantId, propertyId)
                 .orElseThrow(() -> new ApiException(
                         HttpStatus.NOT_FOUND, "PROPERTY_NOT_FOUND", "Property not found: " + propertyId));
+    }
+
+    private static List<DateRange> subtractOccupiedRanges(
+            LocalDate start, LocalDate end, List<DateRange> occupied) {
+        List<DateRange> result = new ArrayList<>();
+        LocalDate segStart = null;
+        for (LocalDate day = start; day.isBefore(end); day = day.plusDays(1)) {
+            final LocalDate cur = day;
+            boolean blocked = occupied.stream()
+                    .anyMatch(r -> !cur.isBefore(r.startDate()) && cur.isBefore(r.endDate()));
+            if (!blocked) {
+                if (segStart == null) {
+                    segStart = cur;
+                }
+            } else if (segStart != null) {
+                result.add(new DateRange(segStart, cur));
+                segStart = null;
+            }
+        }
+        if (segStart != null) {
+            result.add(new DateRange(segStart, end));
+        }
+        return result;
     }
 
     private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {

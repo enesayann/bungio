@@ -16,6 +16,12 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class BlockRepository {
 
+    public record DateRange(LocalDate startDate, LocalDate endDate) {
+        public boolean overlaps(LocalDate from, LocalDate to) {
+            return startDate.isBefore(to) && from.isBefore(endDate);
+        }
+    }
+
     private final JdbcClient jdbc;
 
     public BlockRepository(JdbcClient jdbc) {
@@ -160,6 +166,43 @@ public class BlockRepository {
                 .param("feedId", feedId)
                 .param("tenantId", tenantId)
                 .update();
+    }
+
+    public List<DateRange> findActiveReservationRanges(UUID tenantId, UUID propertyId, LocalDate fromDate) {
+        return jdbc.sql("""
+                SELECT lower(stay_period) AS start_date, upper(stay_period) AS end_date
+                  FROM reservations
+                 WHERE tenant_id = :tenantId
+                   AND property_id = :propertyId
+                   AND status IN ('HOLD', 'CONFIRMED', 'PAID_IN_FULL')
+                   AND upper(stay_period) > :fromDate
+                 ORDER BY lower(stay_period) ASC
+                """)
+                .param("tenantId", tenantId)
+                .param("propertyId", propertyId)
+                .param("fromDate", Date.valueOf(fromDate))
+                .query((rs, rowNum) -> new DateRange(
+                        rs.getDate("start_date").toLocalDate(),
+                        rs.getDate("end_date").toLocalDate()))
+                .list();
+    }
+
+    public List<DateRange> findBlockRanges(UUID tenantId, UUID propertyId, LocalDate fromDate) {
+        return jdbc.sql("""
+                SELECT lower(block_period) AS start_date, upper(block_period) AS end_date
+                  FROM property_blocks
+                 WHERE tenant_id = :tenantId
+                   AND property_id = :propertyId
+                   AND upper(block_period) > :fromDate
+                 ORDER BY lower(block_period) ASC
+                """)
+                .param("tenantId", tenantId)
+                .param("propertyId", propertyId)
+                .param("fromDate", Date.valueOf(fromDate))
+                .query((rs, rowNum) -> new DateRange(
+                        rs.getDate("start_date").toLocalDate(),
+                        rs.getDate("end_date").toLocalDate()))
+                .list();
     }
 
     private String baseSelect() {

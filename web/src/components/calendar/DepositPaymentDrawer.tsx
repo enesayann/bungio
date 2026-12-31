@@ -121,6 +121,7 @@ export function DepositPaymentDrawer({
   const [reschedOut, setReschedOut] = useState("");
   const [reschedPendingFrom, setReschedPendingFrom] = useState<string | null>(null);
   const [reschedTotal, setReschedTotal] = useState("");
+  const [reschedQuote, setReschedQuote] = useState<number | null>(null);
   const [confirmReverseId, setConfirmReverseId] = useState<string | null>(null);
   const [cancelPreview, setCancelPreview] = useState<CancelPreviewResponse | null>(null);
   const [refundOverride, setRefundOverride] = useState("");
@@ -357,11 +358,11 @@ export function DepositPaymentDrawer({
         const qs = new URLSearchParams({ checkIn: nextIn, checkOut: nextOut });
         apiRequest<PriceQuote>(`/api/proxy/properties/${propId}/quote?${qs}`)
           .then((q) => {
-            const minPaid = current?.paidAmountTry ?? 0;
-            const suggested = Math.max(minPaid, q.totalAmountTry);
-            setReschedTotal(String(Number(suggested.toFixed(2))));
+            setReschedQuote(q.totalAmountTry);
           })
-          .catch(() => {});
+          .catch(() => {
+            setReschedQuote(null);
+          });
       }
     } else {
       setReschedPendingFrom(clicked);
@@ -394,6 +395,7 @@ export function DepositPaymentDrawer({
       });
       setSecPanel("none");
       setReschedPendingFrom(null);
+      setReschedQuote(null);
       await refreshDetail(current.id);
       await onChanged();
     } catch (err) {
@@ -677,6 +679,24 @@ export function DepositPaymentDrawer({
                       onChange={(e) => setReschedTotal(e.target.value)}
                       className="font-bold tabular-nums"
                     />
+                    {reschedQuote !== null && (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#E7E5E4] bg-white px-2.5 py-1.5 text-[11px]">
+                        <span className="text-[#57534E] tabular-nums">
+                          Liste fiyatı önerisi:{" "}
+                          <strong className="text-[#1C1917]">{formatTry(reschedQuote)}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const suggested = Math.max(current.paidAmountTry, reschedQuote);
+                            setReschedTotal(String(Number(suggested.toFixed(2))));
+                          }}
+                          className="font-bold text-[#14532D] hover:underline shrink-0 cursor-pointer"
+                        >
+                          Öneriyi Uygula
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <Button type="submit" size="sm" disabled={busy} className="w-full min-h-[42px]">
                     {busy ? "Kaydediliyor..." : "Yeni Tarihleri Kaydet"}

@@ -569,6 +569,7 @@ public class PaymentService {
                         now,
                         now,
                         original.id());
+                intentRepo.markReversed(original.id(), now);
 
                 // Reverse revenue recognition first if reservation was PAID_IN_FULL
                 if (res.status() == ReservationStatus.PAID_IN_FULL
