@@ -234,7 +234,7 @@ export function TapeChartGrid({
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 border-t border-[#E7E5E4] bg-[#FAFAF9] text-[11px] text-[#57534E]">
         <span className="inline-flex items-center gap-1.5">
           <span className="w-3 h-3 rounded-sm bg-[#FEF3C7] border border-[#F59E0B] inline-block" />
-          HOLD
+          Ön Rezervasyon
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-3 h-3 rounded-sm bg-[#DBEAFE] border border-[#93C5FD] inline-block" />

@@ -103,3 +103,61 @@ export function buildGuestReceiptMessage(params: {
     params.checkOut
   )}) ${code} kodlu rezervasyonum hakkında yazıyorum / dekontumu paylaşıyorum.`;
 }
+
+export function buildSingleQuoteMessage(params: {
+  propertyName: string;
+  maxGuests: number;
+  checkIn: string;
+  checkOut: string;
+  nights: number;
+  totalAmountTry: number;
+}): string {
+  return `Merhaba, ${formatTrRange(params.checkIn, params.checkOut)} (${params.nights} gece) tarihlerinde ${params.propertyName} (${params.maxGuests} kişilik) boş. Toplam ücretimiz ${formatTry(params.totalAmountTry)}. Yer ayırmamızı ister misiniz?`;
+}
+
+export function buildMultiQuoteMessage(params: {
+  checkIn: string;
+  checkOut: string;
+  nights: number;
+  options: Array<{ name: string; maxGuests: number; suggestedTotalTry: number }>;
+}): string {
+  const lines = params.options.map(
+    (o) => `• ${o.name} (${o.maxGuests} kişilik): ${formatTry(o.suggestedTotalTry)}`
+  );
+  return [
+    `Merhaba, ${formatTrRange(params.checkIn, params.checkOut)} (${params.nights} gece) için boş yerlerimiz:`,
+    ...lines,
+    "Hangisi için yer ayırmamızı istersiniz?",
+  ].join("\n");
+}
+
+export function buildHoldReminderMessage(params: {
+  guestName: string;
+  propertyName: string;
+  checkIn: string;
+  checkOut: string;
+  holdDeadlineTime: string | null;
+}): string {
+  const deadline = params.holdDeadlineTime
+    ? `Saat ${params.holdDeadlineTime}'ye kadar`
+    : "Kısa süre içinde";
+  return `Merhaba ${params.guestName}, ${params.propertyName} (${formatTrRange(
+    params.checkIn,
+    params.checkOut
+  )}) için ayırdığımız tarihler ${deadline.toLowerCase()} tutuluyor. Devam edecek misiniz?`;
+}
+
+export function buildVillaMovedMessage(params: {
+  guestName: string;
+  oldPropertyName: string;
+  newPropertyName: string;
+  checkIn: string;
+  checkOut: string;
+  publicUrl: string;
+}): string {
+  return [
+    `Merhaba ${params.guestName},`,
+    `${formatTrRange(params.checkIn, params.checkOut)} tarihli rezervasyonunuz ${params.oldPropertyName} yerine ${params.newPropertyName} olarak güncellendi.`,
+    `Güncel detayınız:\n${params.publicUrl}`,
+  ].join("\n");
+}

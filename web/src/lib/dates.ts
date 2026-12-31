@@ -195,3 +195,20 @@ export function formatMonthShortYearTr(ymd: string): string {
   const { year, month } = parseYmd(ymd);
   return `${MONTHS_FULL_TR[month - 1]} ${year}`;
 }
+
+/**
+ * Returns upcoming Friday -> Sunday range relative to todayYmd (Europe/Istanbul).
+ * If today is Friday, returns today -> today+2.
+ */
+export function getUpcomingWeekend(todayYmd: string): { checkIn: string; checkOut: string } {
+  const wd = weekdayIndex(todayYmd); // 0=Sun .. 5=Fri, 6=Sat
+  const daysToFriday = wd === 6 ? 6 : (5 - wd + 7) % 7;
+  const checkIn = addDays(todayYmd, daysToFriday);
+  return { checkIn, checkOut: addDays(checkIn, 2) };
+}
+
+export function getNextWeekend(todayYmd: string): { checkIn: string; checkOut: string } {
+  const first = getUpcomingWeekend(todayYmd);
+  const checkIn = addDays(first.checkIn, 7);
+  return { checkIn, checkOut: addDays(checkIn, 2) };
+}

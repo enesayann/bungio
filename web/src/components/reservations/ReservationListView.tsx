@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, LogOut, Search } from "lucide-react";
+import { LogOut, Search } from "lucide-react";
 import { ApiClientError, apiRequest } from "@/lib/api";
 import { addDays, formatTrRange, todayIstanbul } from "@/lib/dates";
 import { formatTry } from "@/lib/format";
@@ -20,9 +20,9 @@ type StatusFilter = "ALL" | "HOLD" | "CONFIRMED" | "PAID_IN_FULL" | "INACTIVE";
 
 const STATUS_TABS: Array<{ value: StatusFilter; label: string }> = [
   { value: "ALL", label: "Tümü" },
-  { value: "HOLD", label: "HOLD" },
-  { value: "CONFIRMED", label: "Onaylı" },
-  { value: "PAID_IN_FULL", label: "Tam Ödendi" },
+  { value: "HOLD", label: "Kapora Bekliyor" },
+  { value: "CONFIRMED", label: "Kapora Alındı" },
+  { value: "PAID_IN_FULL", label: "Ödeme Tamam" },
   { value: "INACTIVE", label: "İptal / Süresi Dolan" },
 ];
 
@@ -130,24 +130,14 @@ export function ReservationListView() {
 
       <header className="lg:hidden sticky top-0 z-30 bg-white border-b border-[#E7E5E4] px-3 h-[52px] flex items-center justify-between gap-2">
         <span className="text-base font-bold text-[#1C1917]">Rezervasyonlar</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => router.push("/calendar")}
-            aria-label="Takvime dön"
-            className="w-9 h-9 rounded-lg border border-[#E7E5E4] bg-white text-[#57534E] flex items-center justify-center cursor-pointer"
-          >
-            <Building2 size={17} />
-          </button>
-          <button
-            type="button"
-            onClick={handleLogout}
-            aria-label="Çıkış Yap"
-            className="w-9 h-9 rounded-lg border border-[#E7E5E4] bg-white text-[#57534E] flex items-center justify-center cursor-pointer"
-          >
-            <LogOut size={17} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          aria-label="Çıkış Yap"
+          className="w-9 h-9 rounded-lg border border-[#E7E5E4] bg-white text-[#57534E] flex items-center justify-center cursor-pointer"
+        >
+          <LogOut size={17} />
+        </button>
       </header>
 
       <main className="flex-1 w-full max-w-[1040px] mx-auto px-3 lg:px-6 py-3 lg:py-5 pb-[80px] lg:pb-8 space-y-3">
@@ -197,7 +187,7 @@ export function ReservationListView() {
           </div>
         ) : filtered.length === 0 ? (
           <div className="bg-white border border-[#E7E5E4] rounded-xl py-12 text-center text-sm text-[#57534E]">
-            Aramaya uygun rezervasyon bulunamadı.
+            Bulunamadı. Adın bir kısmını ya da telefonu dene.
           </div>
         ) : (
           <ul className="space-y-2">

@@ -156,9 +156,9 @@ export function LoginShell() {
               <CalendarDays size={18} />
             </div>
             <div>
-              <div className="text-sm font-bold">Çakışmasız Tape Chart Takvimi</div>
+              <div className="text-sm font-bold">Çakışmasız Çoklu Villa Takvimi</div>
               <div className="text-xs text-white/75 mt-0.5">
-                Aynı gün çıkış-giriş ayrımı ve anlık 409 alternatif boş villa önerisi.
+                Aynı gün çıkış-giriş ayrımı ve dolu tarihte anında boş villa önerisi.
               </div>
             </div>
           </li>
@@ -187,7 +187,7 @@ export function LoginShell() {
         </ul>
 
         <p className="text-xs text-white/60">
-          Güvenli HttpOnly oturum · Europe/Istanbul takvim standardı
+          Güvenli oturum · Türkiye saatine göre anlık takvim
         </p>
       </section>
 
@@ -201,46 +201,6 @@ export function LoginShell() {
           </div>
 
           <div className="bg-white border border-[#E7E5E4] rounded-2xl p-6">
-            {/* Mode Switch: Giriş Yap / İlk Kurulum */}
-            <div
-              role="tablist"
-              aria-label="Giriş yöntemi"
-              className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F5F5F4] border border-[#E7E5E4] mb-5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "login"}
-                onClick={() => {
-                  setTab("login");
-                  setError(null);
-                }}
-                className={`min-h-[42px] rounded-md text-sm font-semibold transition-colors cursor-pointer ${
-                  tab === "login"
-                    ? "bg-white text-[#14532D] border border-[#E7E5E4]"
-                    : "text-[#57534E] hover:text-[#1C1917]"
-                }`}
-              >
-                Giriş Yap
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "setup"}
-                onClick={() => {
-                  setTab("setup");
-                  setError(null);
-                }}
-                className={`min-h-[42px] rounded-md text-sm font-semibold transition-colors cursor-pointer ${
-                  tab === "setup"
-                    ? "bg-white text-[#14532D] border border-[#E7E5E4]"
-                    : "text-[#57534E] hover:text-[#1C1917]"
-                }`}
-              >
-                İlk Kurulum
-              </button>
-            </div>
-
             {tab === "login" ? (
               <form onSubmit={handleLogin} className="space-y-4" noValidate>
                 <div>
@@ -320,7 +280,7 @@ export function LoginShell() {
                 </Button>
 
                 <div className="rounded-lg bg-[#FAFAF9] border border-[#E7E5E4] px-3 py-2.5 text-xs text-[#57534E] flex items-center justify-between gap-2">
-                  <span>İlk kez mi kullanıyorsunuz?</span>
+                  <span>Yeni işletme mi açacaksınız?</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -329,7 +289,7 @@ export function LoginShell() {
                     }}
                     className="font-semibold text-[#14532D] hover:underline shrink-0 cursor-pointer"
                   >
-                    İşletme oluştur
+                    İlk kurulum
                   </button>
                 </div>
 
@@ -489,6 +449,17 @@ export function LoginShell() {
                 <Button type="submit" size="lg" disabled={submitting} className="w-full">
                   {submitting ? "Kuruluyor..." : "İşletmeyi Oluştur ve Başla"}
                 </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("login");
+                    setError(null);
+                  }}
+                  className="w-full text-center text-xs font-semibold text-[#57534E] hover:text-[#1C1917] pt-1 cursor-pointer"
+                >
+                  ← Giriş ekranına dön
+                </button>
               </form>
             )}
           </div>

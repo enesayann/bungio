@@ -1,20 +1,36 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { Building2, LogOut, Plus } from "lucide-react";
-import { ApiClientError, apiRequest } from "@/lib/api";
-import { addDays, todayIstanbul } from "@/lib/dates";
+import { Building2, LogOut, MessageCircle, Plus, Search, Undo2 } from "lucide-react";
+import { ApiClientError, apiRequest, generateIdempotencyKey } from "@/lib/api";
+import {
+  addDays,
+  addMonths,
+  monthEndExclusiveYmd,
+  monthStartYmd,
+  parseYmd,
+  todayIstanbul,
+} from "@/lib/dates";
+import { shortGuestName } from "@/lib/format";
+import { buildVillaMovedMessage, buildWaMeHref } from "@/lib/whatsapp";
 import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { DesktopTopNav } from "@/components/layout/DesktopTopNav";
 import { MobileBottomNav } from "@/components/layout/MobileBottomNav";
 import { TodaySummaryStrip } from "@/components/calendar/TodaySummaryStrip";
 import { TapeChartGrid } from "@/components/calendar/TapeChartGrid";
+import { MobileCalendarShell } from "@/components/calendar/MobileCalendarShell";
+import { VacancyFinderDrawer } from "@/components/calendar/VacancyFinderDrawer";
+import { PendingHoldsDrawer } from "@/components/calendar/PendingHoldsDrawer";
 import { QuickHoldDrawer } from "@/components/calendar/QuickHoldDrawer";
-import { DepositPaymentDrawer } from "@/components/calendar/DepositPaymentDrawer";
+import {
+  DepositPaymentDrawer,
+  type MovedReservationInfo,
+} from "@/components/calendar/DepositPaymentDrawer";
 import { ManageEntitiesSheet } from "@/components/ManageEntitiesSheet";
 import { Button } from "@/components/ui/button";
 import type {
+  AvailablePropertyOption,
   Business,
   CalendarResponse,
   Property,
@@ -25,9 +41,23 @@ import type {
 export function CalendarWorkspace() {
   const router = useRouter();
   const isDesktop = useIsDesktop();
-  const dayCount: 7 | 14 = isDesktop ? 14 : 7;
+  const initialToday = todayIstanbul();
+  const initialParsed = parseYmd(initialToday);
 
-  const [fromDate, setFromDate] = useState(() => todayIstanbul());
+  const origin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => ""
+  );
+
+  const [selectedBusinessId, setSelectedBusinessId] = useState("");
+  const [fromDate, setFromDate] = useState(initialToday);
+  const [selectedDate, setSelectedDate] = useState(initialToday);
+  const [mobileMode, setMobileMode] = useState<"daily" | "monthly">("daily");
+  const [mobileMonthYear, setMobileMonthYear] = useState(initialParsed.year);
+  const [mobileMonthNum, setMobileMonthNum] = useState(initialParsed.month);
+  const [mobilePropertyId, setMobilePropertyId] = useState("");
+
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [calendar, setCalendar] = useState<CalendarResponse | null>(null);
   const [dashboard, setDashboard] = useState<TodayDashboardResponse | null>(null);
@@ -35,10 +65,17 @@ export function CalendarWorkspace() {
   const [error, setError] = useState<string | null>(null);
 
   const [manageOpen, setManageOpen] = useState(false);
+  const [vacancyOpen, setVacancyOpen] = useState(false);
+  const [pendingHoldsOpen, setPendingHoldsOpen] = useState(false);
+  const [movedInfo, setMovedInfo] = useState<MovedReservationInfo | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+
   const [quickHoldCtx, setQuickHoldCtx] = useState<{
     property: Property | null;
     checkIn: string;
     checkOut?: string;
+    guestCount?: string;
+    totalAmountTry?: number;
     key: number;
   } | null>(null);
   const [detailCtx, setDetailCtx] = useState<{
@@ -47,9 +84,23 @@ export function CalendarWorkspace() {
     key: number;
   } | null>(null);
 
-  const fetchAll = useCallback(async (targetFrom: string, targetDays: number) => {
-    const to = addDays(targetFrom, targetDays);
-    const qs = new URLSearchParams({ from: targetFrom, to });
+  const getQueryWindow = useCallback(() => {
+    if (isDesktop) {
+      return { from: fromDate, to: addDays(fromDate, 14) };
+    }
+    if (mobileMode === "monthly") {
+      return {
+        from: monthStartYmd(mobileMonthYear, mobileMonthNum),
+        to: monthEndExclusiveYmd(mobileMonthYear, mobileMonthNum),
+      };
+    }
+    return { from: addDays(fromDate, -1), to: addDays(fromDate, 14) };
+  }, [fromDate, isDesktop, mobileMode, mobileMonthNum, mobileMonthYear]);
+
+  const fetchAll = useCallback(async () => {
+    const win = getQueryWindow();
+    const qs = new URLSearchParams({ from: win.from, to: win.to });
+    if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
     const [calData, dashData, bizData] = await Promise.all([
       apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`),
       apiRequest<TodayDashboardResponse>("/api/proxy/dashboard/today"),
@@ -58,13 +109,19 @@ export function CalendarWorkspace() {
     setCalendar(calData);
     setDashboard(dashData);
     setBusinesses(bizData);
+    if (calData.properties.length > 0) {
+      setMobilePropertyId((prev) =>
+        calData.properties.some((p) => p.id === prev) ? prev : calData.properties[0].id
+      );
+    }
     setError(null);
-  }, []);
+  }, [getQueryWindow, selectedBusinessId]);
 
   useEffect(() => {
     let active = true;
-    const to = addDays(fromDate, dayCount);
-    const qs = new URLSearchParams({ from: fromDate, to });
+    const win = getQueryWindow();
+    const qs = new URLSearchParams({ from: win.from, to: win.to });
+    if (selectedBusinessId) qs.set("businessId", selectedBusinessId);
 
     Promise.all([
       apiRequest<CalendarResponse>(`/api/proxy/calendar?${qs}`),
@@ -76,6 +133,11 @@ export function CalendarWorkspace() {
         setCalendar(calData);
         setDashboard(dashData);
         setBusinesses(bizData);
+        if (calData.properties.length > 0) {
+          setMobilePropertyId((prev) =>
+            calData.properties.some((p) => p.id === prev) ? prev : calData.properties[0].id
+          );
+        }
         setError(null);
       })
       .catch((err) => {
@@ -93,17 +155,43 @@ export function CalendarWorkspace() {
     return () => {
       active = false;
     };
-  }, [dayCount, fromDate, router]);
+  }, [getQueryWindow, router, selectedBusinessId]);
+
+  // Auto-hide 10-second move Undo bar
+  useEffect(() => {
+    if (!movedInfo) return;
+    const t = setTimeout(() => setMovedInfo(null), 10_000);
+    return () => clearTimeout(t);
+  }, [movedInfo]);
 
   async function refresh() {
     try {
-      await fetchAll(fromDate, dayCount);
+      await fetchAll();
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/login");
         return;
       }
       setError(err instanceof ApiClientError ? err.message : "Takvim yenilenemedi.");
+    }
+  }
+
+  async function handleUndoMove() {
+    if (!movedInfo || undoBusy) return;
+    setUndoBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/proxy/reservations/${movedInfo.reservationId}/move`, {
+        method: "POST",
+        body: { targetPropertyId: movedInfo.previousPropertyId },
+        idempotencyKey: generateIdempotencyKey("undo"),
+      });
+      setMovedInfo(null);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Geri alma başarısız.");
+    } finally {
+      setUndoBusy(false);
     }
   }
 
@@ -116,26 +204,94 @@ export function CalendarWorkspace() {
   const properties = calendar?.properties ?? [];
   const reservations = calendar?.reservations ?? [];
 
-  function openNewReservation() {
+  function handleSelectFromVacancy(
+    option: AvailablePropertyOption,
+    checkIn: string,
+    checkOut: string,
+    minGuests: number
+  ) {
+    const matched: Property =
+      properties.find((p) => p.id === option.id) ?? {
+        id: option.id,
+        businessId: option.businessId,
+        businessName: option.businessName,
+        code: option.code,
+        slug: option.code.toLowerCase(),
+        name: option.name,
+        district: option.district,
+        maxGuests: option.maxGuests,
+        nightlyRateTry: option.nightlyRateTry,
+        depositRatio: 0.3,
+        active: true,
+        description: null,
+        coverImageUrl: null,
+        createdAt: "",
+      };
+    setVacancyOpen(false);
     setQuickHoldCtx({
-      property: properties[0] ?? null,
-      checkIn: todayIstanbul(),
-      checkOut: addDays(todayIstanbul(), 2),
+      property: matched,
+      checkIn,
+      checkOut,
+      guestCount: minGuests > 0 ? String(minGuests) : "",
+      totalAmountTry: option.suggestedTotalTry,
       key: Date.now(),
     });
   }
 
+  const showBusinessSwitcher = businesses.length >= 2;
+  const movedWaHref = movedInfo
+    ? buildWaMeHref(
+        movedInfo.guestPhone,
+        buildVillaMovedMessage({
+          guestName: movedInfo.guestName,
+          oldPropertyName: movedInfo.previousPropertyName,
+          newPropertyName: movedInfo.targetPropertyName,
+          checkIn: movedInfo.checkIn,
+          checkOut: movedInfo.checkOut,
+          publicUrl: `${origin}/r/${movedInfo.publicToken}`,
+        })
+      )
+    : "#";
+
   return (
     <div className="min-h-dvh bg-[#FAFAF9] flex flex-col">
       <DesktopTopNav
-        onNewReservation={openNewReservation}
+        onNewReservation={() => setVacancyOpen(true)}
         onOpenManage={() => setManageOpen(true)}
       />
 
-      {/* Mobile Slim Brand Top Header */}
-      <header className="lg:hidden sticky top-0 z-30 bg-white border-b border-[#E7E5E4] px-3 h-[52px] flex items-center justify-between gap-2">
-        <span className="text-lg font-extrabold tracking-tight text-[#14532D]">Villagov</span>
-        <div className="flex items-center gap-1.5">
+      {/* Mobile Slim Brand Top Header (shows business switcher ONLY if 2+ businesses exist) */}
+      <header className="lg:hidden sticky top-0 z-30 bg-white border-b border-[#E7E5E4] px-3 h-[54px] flex items-center justify-between gap-2">
+        {showBusinessSwitcher ? (
+          <select
+            aria-label="İşletme seç"
+            value={selectedBusinessId}
+            onChange={(e) => setSelectedBusinessId(e.target.value)}
+            style={{ fontSize: "14px" }}
+            className="flex-1 min-w-0 h-[38px] rounded-lg border border-[#D6D3D1] bg-white px-2.5 font-bold text-[#14532D] focus:outline-none focus:ring-2 focus:ring-[#14532D]"
+          >
+            <option value="">Tüm İşletmeler</option>
+            {businesses.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-lg font-extrabold tracking-tight text-[#14532D] truncate">
+            {businesses[0]?.name || "Villagov"}
+          </span>
+        )}
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setVacancyOpen(true)}
+            className="min-h-[38px] px-2.5 rounded-lg border border-[#14532D] bg-[#DCFCE7]/40 text-[#14532D] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Search size={14} />
+            <span>Boş Bak</span>
+          </button>
           <button
             type="button"
             onClick={() => setManageOpen(true)}
@@ -155,8 +311,41 @@ export function CalendarWorkspace() {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 lg:px-6 py-3 lg:py-5 pb-[80px] lg:pb-8 space-y-3">
-        <TodaySummaryStrip dashboard={dashboard} />
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 lg:px-6 py-3 lg:py-5 pb-[88px] lg:pb-8 space-y-3">
+        {/* Desktop optional business switcher + Boş Bak shortcut above summary strip */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex-1 min-w-0">
+            <TodaySummaryStrip
+              dashboard={dashboard}
+              onOpenPendingHolds={() => setPendingHoldsOpen(true)}
+            />
+          </div>
+
+          {showBusinessSwitcher && (
+            <select
+              aria-label="İşletme filtresi"
+              value={selectedBusinessId}
+              onChange={(e) => setSelectedBusinessId(e.target.value)}
+              className="hidden lg:block min-h-[38px] rounded-xl border border-[#D6D3D1] bg-white px-3 text-xs font-bold text-[#1C1917]"
+            >
+              <option value="">Tüm İşletmeler</option>
+              {businesses.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setVacancyOpen(true)}
+            className="hidden lg:inline-flex min-h-[38px] px-3.5 rounded-xl border border-[#14532D] bg-white hover:bg-[#DCFCE7]/40 text-xs font-bold text-[#14532D] items-center gap-1.5 cursor-pointer"
+          >
+            <Search size={14} />
+            <span>Boş Bak</span>
+          </button>
+        </div>
 
         {error && (
           <div
@@ -185,26 +374,117 @@ export function CalendarWorkspace() {
             </Button>
           </div>
         ) : (
-          <TapeChartGrid
-            fromDate={fromDate}
-            dayCount={dayCount}
-            properties={properties}
-            reservations={reservations}
-            onShiftWindow={(delta) => setFromDate((prev) => addDays(prev, delta))}
-            onJumpToday={() => setFromDate(todayIstanbul())}
-            onTapEmptyCell={(prop, day) =>
-              setQuickHoldCtx({ property: prop, checkIn: day, key: Date.now() })
-            }
-            onTapReservation={(res, prop) =>
-              setDetailCtx({ reservation: res, property: prop, key: Date.now() })
-            }
-          />
+          <>
+            <div className="hidden lg:block">
+              <TapeChartGrid
+                fromDate={fromDate}
+                dayCount={14}
+                properties={properties}
+                reservations={reservations}
+                onShiftWindow={(delta) => setFromDate((prev) => addDays(prev, delta))}
+                onJumpToday={() => setFromDate(todayIstanbul())}
+                onTapEmptyCell={(prop, day) =>
+                  setQuickHoldCtx({ property: prop, checkIn: day, key: Date.now() })
+                }
+                onTapReservation={(res, prop) =>
+                  setDetailCtx({ reservation: res, property: prop, key: Date.now() })
+                }
+              />
+            </div>
+
+            <div className="lg:hidden">
+              <MobileCalendarShell
+                mode={mobileMode}
+                onChangeMode={setMobileMode}
+                fromDate={fromDate}
+                selectedDate={selectedDate}
+                monthYear={mobileMonthYear}
+                monthNum={mobileMonthNum}
+                selectedPropertyId={mobilePropertyId}
+                properties={properties}
+                reservations={reservations}
+                onSelectDate={setSelectedDate}
+                onShiftWeek={(delta) => {
+                  setFromDate((prev) => addDays(prev, delta));
+                  setSelectedDate((prev) => addDays(prev, delta));
+                }}
+                onJumpToday={() => {
+                  const td = todayIstanbul();
+                  setFromDate(td);
+                  setSelectedDate(td);
+                }}
+                onSelectProperty={setMobilePropertyId}
+                onShiftMonth={(delta) => {
+                  const next = addMonths(mobileMonthYear, mobileMonthNum, delta);
+                  setMobileMonthYear(next.year);
+                  setMobileMonthNum(next.month);
+                }}
+                onOpenQuickHold={(prop, day) =>
+                  setQuickHoldCtx({ property: prop, checkIn: day, key: Date.now() })
+                }
+                onOpenReservation={(res, prop) =>
+                  setDetailCtx({ reservation: res, property: prop, key: Date.now() })
+                }
+              />
+            </div>
+          </>
         )}
       </main>
 
-      <MobileBottomNav onNewReservation={openNewReservation} />
+      {/* 10-second Undo + Notify Guest via WhatsApp Bar after Moving */}
+      {movedInfo && (
+        <div className="fixed bottom-[74px] lg:bottom-4 left-3 right-3 lg:left-1/2 lg:right-auto lg:-translate-x-1/2 lg:min-w-[440px] z-40 rounded-xl bg-[#1C1917] text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs leading-snug min-w-0 truncate">
+            <strong>{shortGuestName(movedInfo.guestName)}</strong> →{" "}
+            <strong>{movedInfo.targetPropertyName}</strong>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href={movedWaHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[36px] px-2.5 rounded-lg bg-[#14532D] hover:bg-[#166534] text-white text-[11px] font-bold inline-flex items-center gap-1"
+            >
+              <MessageCircle size={13} />
+              <span>Bildir (WA)</span>
+            </a>
+            <button
+              type="button"
+              disabled={undoBusy}
+              onClick={handleUndoMove}
+              className="min-h-[36px] px-2.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Undo2 size={13} />
+              <span>Geri Al</span>
+            </button>
+          </div>
+        </div>
+      )}
 
-      {/* Quick Hold Drawer (Base UI) */}
+      {/* Center + Yeni now opens 2-step VacancyFinderDrawer */}
+      <MobileBottomNav onNewReservation={() => setVacancyOpen(true)} />
+
+      {/* Vacancy Finder Drawer ("Boş Bak" / "+ Yeni") */}
+      <VacancyFinderDrawer
+        open={vacancyOpen}
+        onOpenChange={setVacancyOpen}
+        businessId={selectedBusinessId || undefined}
+        onSelectForHold={handleSelectFromVacancy}
+      />
+
+      {/* Pending Holds Urgency Drawer */}
+      <PendingHoldsDrawer
+        open={pendingHoldsOpen}
+        onOpenChange={setPendingHoldsOpen}
+        holds={dashboard?.activeHolds ?? []}
+        properties={properties}
+        onOpenPayment={(res, prop) => {
+          setPendingHoldsOpen(false);
+          setDetailCtx({ reservation: res, property: prop, key: Date.now() });
+        }}
+      />
+
+      {/* Quick Hold Drawer */}
       {quickHoldCtx && (
         <QuickHoldDrawer
           key={quickHoldCtx.key}
@@ -213,14 +493,17 @@ export function CalendarWorkspace() {
             if (!open) setQuickHoldCtx(null);
           }}
           properties={properties}
+          businesses={businesses}
           initialProperty={quickHoldCtx.property}
           initialCheckIn={quickHoldCtx.checkIn}
           initialCheckOut={quickHoldCtx.checkOut}
+          initialGuestCount={quickHoldCtx.guestCount}
+          initialTotalTry={quickHoldCtx.totalAmountTry}
           onCreated={refresh}
         />
       )}
 
-      {/* Deposit Payment / Detail Drawer (Base UI) */}
+      {/* Deposit Payment / Detail / Move Drawer */}
       {detailCtx && (
         <DepositPaymentDrawer
           key={detailCtx.key}
@@ -230,7 +513,9 @@ export function CalendarWorkspace() {
           }}
           reservation={detailCtx.reservation}
           property={detailCtx.property}
+          businesses={businesses}
           onChanged={refresh}
+          onMoved={(info) => setMovedInfo(info)}
           onRecreateHold={(prop, checkIn, checkOut) =>
             setQuickHoldCtx({ property: prop, checkIn, checkOut, key: Date.now() })
           }

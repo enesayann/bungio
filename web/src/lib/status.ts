@@ -12,8 +12,8 @@ export interface StatusStyle {
 
 export const RESERVATION_STATUS_STYLES: Record<ReservationStatus, StatusStyle> = {
   HOLD: {
-    label: "Ön Rezervasyon (HOLD)",
-    shortLabel: "HOLD",
+    label: "Kapora Bekliyor",
+    shortLabel: "Kapora Bekliyor",
     bg: "#FEF3C7",
     text: "#92400E",
     border: "#F59E0B",
@@ -21,8 +21,8 @@ export const RESERVATION_STATUS_STYLES: Record<ReservationStatus, StatusStyle> =
     barClassName: "bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]",
   },
   CONFIRMED: {
-    label: "Onaylandı (Kapora Alındı)",
-    shortLabel: "Onaylı",
+    label: "Kapora Alındı",
+    shortLabel: "Kapora Alındı",
     bg: "#DBEAFE",
     text: "#1E40AF",
     border: "#93C5FD",
@@ -30,8 +30,8 @@ export const RESERVATION_STATUS_STYLES: Record<ReservationStatus, StatusStyle> =
     barClassName: "bg-[#DBEAFE] text-[#1E40AF] border border-[#93C5FD]",
   },
   PAID_IN_FULL: {
-    label: "Tam Ödendi",
-    shortLabel: "Tam Ödendi",
+    label: "Ödeme Tamam",
+    shortLabel: "Ödeme Tamam",
     bg: "#DCFCE7",
     text: "#14532D",
     border: "#86EFAC",
@@ -39,8 +39,8 @@ export const RESERVATION_STATUS_STYLES: Record<ReservationStatus, StatusStyle> =
     barClassName: "bg-[#DCFCE7] text-[#14532D] border border-[#86EFAC]",
   },
   EXPIRED: {
-    label: "Süresi Doldu",
-    shortLabel: "Süresi Doldu",
+    label: "Süre Doldu, Tarih Boşaldı",
+    shortLabel: "Süre Doldu",
     bg: "#F5F5F4",
     text: "#57534E",
     border: "#D6D3D1",

@@ -33,6 +33,7 @@ import type {
   AvailablePropertiesResponse,
   AvailablePropertyOption,
   BookingChannel,
+  Business,
   Property,
   Reservation,
 } from "@/lib/types";
@@ -41,9 +42,12 @@ interface QuickHoldDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   properties: Property[];
+  businesses?: Business[];
   initialProperty: Property | null;
   initialCheckIn: string;
   initialCheckOut?: string;
+  initialGuestCount?: string;
+  initialTotalTry?: number;
   onCreated: () => Promise<void>;
 }
 
@@ -59,9 +63,12 @@ export function QuickHoldDrawer({
   open,
   onOpenChange,
   properties,
+  businesses = [],
   initialProperty,
   initialCheckIn,
   initialCheckOut,
+  initialGuestCount,
+  initialTotalTry,
   onCreated,
 }: QuickHoldDrawerProps) {
   const defaultProp = initialProperty ?? properties[0] ?? null;
@@ -78,13 +85,17 @@ export function QuickHoldDrawer({
   const [guestName, setGuestName] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
   const [totalAmount, setTotalAmount] = useState(
-    defaultProp ? String(Math.round(defaultProp.nightlyRateTry * initialNights)) : ""
+    initialTotalTry && initialTotalTry > 0
+      ? String(Math.round(initialTotalTry))
+      : defaultProp
+        ? String(Math.round(defaultProp.nightlyRateTry * initialNights))
+        : ""
   );
   const [depositAmount, setDepositAmount] = useState("");
 
   // Optional collapsed details
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [guestCount, setGuestCount] = useState("");
+  const [guestCount, setGuestCount] = useState(initialGuestCount ?? "");
   const [channel, setChannel] = useState<BookingChannel>("WHATSAPP");
   const [notes, setNotes] = useState("");
 
@@ -277,6 +288,16 @@ export function QuickHoldDrawer({
       )
     : "#";
 
+  const createdProperty = createdRes
+    ? properties.find((p) => p.id === createdRes.propertyId) ?? null
+    : null;
+  const createdBusiness = createdProperty
+    ? businesses.find((b) => b.id === createdProperty.businessId) ?? null
+    : null;
+
+  const parsedTotalForChips = Number(totalAmount.replace(",", "."));
+  const validTotalForChips = Number.isFinite(parsedTotalForChips) && parsedTotalForChips > 0;
+
   const drawerFooter = createdRes ? (
     <div className="space-y-2">
       <a
@@ -289,12 +310,12 @@ export function QuickHoldDrawer({
         <span>WhatsApp&apos;tan Gönder</span>
       </a>
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" size="lg" onClick={handleCopyLink} className="w-full">
+        <Button variant="outline" size="lg" onClick={handleCopyLink} className="w-full text-xs">
           {copiedLink ? <Check size={16} className="text-[#14532D]" /> : <Copy size={16} />}
-          <span>{copiedLink ? "Kopyalandı ✓" : "Linki Kopyala"}</span>
+          <span>{copiedLink ? "Kopyalandı ✓" : "Ödeme Sayfasını Kopyala"}</span>
         </Button>
         <Button variant="secondary" size="lg" onClick={() => onOpenChange(false)} className="w-full">
-          Takvime Dön
+          Bitti
         </Button>
       </div>
     </div>
@@ -306,7 +327,7 @@ export function QuickHoldDrawer({
       disabled={submitting || properties.length === 0}
       className="w-full"
     >
-      {submitting ? "Kontrol ediliyor..." : "15 dk Ön Rezervasyon Aç"}
+      {submitting ? "Kontrol ediliyor..." : "Yer Ayır (3 saat tutulur)"}
     </Button>
   );
 
@@ -327,14 +348,23 @@ export function QuickHoldDrawer({
           <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B] p-4 flex items-start gap-3">
             <CheckCircle2 size={20} className="text-[#92400E] shrink-0 mt-0.5" />
             <div className="text-sm text-[#92400E] space-y-1">
-              <div className="font-bold">Takvim geçici olarak kilitlendi (HOLD)</div>
+              <div className="font-bold">Tarihler geçici olarak ayrıldı</div>
               <p className="text-xs leading-relaxed">
-                Kilit bitişi:{" "}
-                <strong className="tabular-nums">{formatIstanbulTime(createdRes.holdExpiresAt)}</strong>.
-                Aşağıdaki butonla misafirin WhatsApp sohbetini hazır mesaj ve ödeme bilgileriyle açabilirsiniz.
+                <strong className="tabular-nums">{formatIstanbulTime(createdRes.holdExpiresAt)}</strong>
+                &apos;ye kadar tutuluyor. Aşağıdaki butonla misafirin WhatsApp sohbetini hazır mesaj ve ödeme
+                bilgileriyle açabilirsiniz.
               </p>
             </div>
           </div>
+
+          {createdBusiness && (
+            <div className="rounded-xl border border-[#86EFAC] bg-[#DCFCE7]/40 px-3.5 py-2.5 text-xs text-[#14532D] space-y-0.5">
+              <div className="font-bold">{createdBusiness.name}</div>
+              {createdBusiness.accountHolder && (
+                <div>Hesap sahibi: <strong>{createdBusiness.accountHolder}</strong></div>
+              )}
+            </div>
+          )}
 
           <div className="rounded-xl border border-[#E7E5E4] bg-[#FAFAF9] divide-y divide-[#E7E5E4] text-sm">
             <div className="flex justify-between px-3.5 py-2.5">
@@ -525,38 +555,60 @@ export function QuickHoldDrawer({
             />
           </div>
 
-          {/* 4 & 5. Total & Deposit side-by-side (manual entry, decimal keypad) */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label htmlFor="qh-total" className="block text-xs font-semibold text-[#1C1917] mb-1">
-                Toplam Ücret (₺)
-              </label>
-              <Input
-                id="qh-total"
-                type="text"
-                inputMode="decimal"
-                required
-                value={totalAmount}
-                onChange={(e) => setTotalAmount(e.target.value)}
-                placeholder="19000"
-                className="font-bold tabular-nums"
-              />
+          {/* 4 & 5. Total & Deposit side-by-side (manual entry, decimal keypad + quick chips) */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label htmlFor="qh-total" className="block text-xs font-semibold text-[#1C1917] mb-1">
+                  Toplam Ücret (₺)
+                </label>
+                <Input
+                  id="qh-total"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={totalAmount}
+                  onChange={(e) => setTotalAmount(e.target.value)}
+                  placeholder="19000"
+                  className="font-bold tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="qh-deposit" className="block text-xs font-semibold text-[#1C1917] mb-1">
+                  Kapora Tutarı (₺)
+                </label>
+                <Input
+                  id="qh-deposit"
+                  type="text"
+                  inputMode="decimal"
+                  value={depositAmount}
+                  onChange={(e) => setDepositAmount(e.target.value)}
+                  placeholder="Örn: 6000"
+                  className="font-bold tabular-nums"
+                />
+              </div>
             </div>
 
-            <div>
-              <label htmlFor="qh-deposit" className="block text-xs font-semibold text-[#1C1917] mb-1">
-                Kapora Tutarı (₺)
-              </label>
-              <Input
-                id="qh-deposit"
-                type="text"
-                inputMode="decimal"
-                value={depositAmount}
-                onChange={(e) => setDepositAmount(e.target.value)}
-                placeholder="Örn: 6000"
-                className="font-bold tabular-nums"
-              />
-            </div>
+            {validTotalForChips && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-[#57534E] shrink-0">Hızlı kapora:</span>
+                {[
+                  { label: "%30", val: Math.round(parsedTotalForChips * 0.3) },
+                  { label: "%50", val: Math.round(parsedTotalForChips * 0.5) },
+                  { label: "1 Gece", val: Math.round(parsedTotalForChips / nights) },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => setDepositAmount(String(chip.val))}
+                    className="min-h-[32px] px-2.5 rounded-full border border-[#D6D3D1] bg-[#FAFAF9] hover:bg-[#DCFCE7] hover:border-[#14532D] hover:text-[#14532D] text-[11px] font-semibold text-[#1C1917] cursor-pointer tabular-nums"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 6. Collapsed optional details */}

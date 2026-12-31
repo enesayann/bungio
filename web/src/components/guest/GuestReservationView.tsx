@@ -103,7 +103,11 @@ export function GuestReservationView({ initialData }: GuestReservationViewProps)
               </p>
             </section>
 
-            <GuestPolicyCard checkIn={data.checkIn} />
+            <GuestPolicyCard
+              checkIn={data.checkIn}
+              totalAmountTry={data.totalAmountTry}
+              cancellationPolicy={data.cancellationPolicy}
+            />
           </div>
 
           {/* Right Column: IBAN Payment Module (hidden on EXPIRED / CANCELLED) */}
